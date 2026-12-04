@@ -130,6 +130,28 @@
       var qs = window.location.search;
       htmx.ajax('GET', '/api/stats-html' + qs, {target: '#stats-cards', swap: 'morph:innerHTML'});
       htmx.ajax('GET', '/' + qs, {target: '#email-table', swap: 'morph:innerHTML'});
+      refreshModal();
+    }
+
+    // Re-fetch the open detail modal and swap in only the parts that change
+    // as deliveries run, so scroll position and toggled sections are kept.
+    function refreshModal() {
+      var panel = document.getElementById('modal-panel');
+      if (!panel) return;
+      var id = panel.dataset.emailId;
+      fetch('/emails/' + encodeURIComponent(id), {headers: {'HX-Request': 'true'}})
+        .then(function(r) { return r.ok ? r.text() : null; })
+        .then(function(html) {
+          if (!html) return;
+          var current = document.getElementById('modal-panel');
+          if (!current || current.dataset.emailId !== id) return;
+          var doc = new DOMParser().parseFromString(html, 'text/html');
+          ['modal-status', 'modal-deliveries'].forEach(function(sel) {
+            var fresh = doc.getElementById(sel);
+            var old = document.getElementById(sel);
+            if (fresh && old) old.replaceWith(fresh);
+          });
+        });
     }
 
     // --- Filters ---

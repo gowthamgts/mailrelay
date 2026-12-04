@@ -1,6 +1,6 @@
 {{define "detail_modal"}}
 <div id="modal-backdrop" class="fixed inset-0 z-40 bg-black/40 dark:bg-black/60 backdrop-blur-sm" onclick="closeModal()" aria-hidden="true" style="animation: fadeIn 0.15s ease-out"></div>
-<div id="modal-panel" class="fixed inset-y-0 right-0 z-50 w-full sm:max-w-2xl overflow-y-auto bg-[#fafaf9] dark:bg-[#0b0b0d] shadow-2xl" role="dialog" aria-modal="true" style="animation: slideRight 0.2s ease-out">
+<div id="modal-panel" data-email-id="{{.Email.ID}}" class="fixed inset-y-0 right-0 z-50 w-full sm:max-w-2xl overflow-y-auto bg-[#fafaf9] dark:bg-[#0b0b0d] shadow-2xl" role="dialog" aria-modal="true" style="animation: slideRight 0.2s ease-out">
   <style>
     @keyframes slideRight { from { transform: translateX(100%); } to { transform: translateX(0); } }
     @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
@@ -8,7 +8,7 @@
 
   <div class="flex h-14 items-center justify-between border-b border-black/[0.06] dark:border-white/[0.05] bg-[#fafaf9]/95 dark:bg-[#0b0b0d]/95 backdrop-blur-md px-4 sticky top-0 z-10">
     <div class="flex items-center gap-3 min-w-0">
-      <span class="shrink-0">{{template "status_badge" .Email.Status}}</span>
+      <span id="modal-status" class="shrink-0">{{template "status_badge" .Email.Status}}</span>
       <h2 class="text-sm font-semibold truncate dark:text-zinc-100">
         {{if .Email.Subject}}{{.Email.Subject}}{{else}}<span class="text-muted-foreground dark:text-zinc-500 italic">(no subject)</span>{{end}}
       </h2>
@@ -106,7 +106,7 @@
     {{end}}
 
     {{/* Deliveries */}}
-    <div class="card">
+    <div id="modal-deliveries" class="card">
       <div class="px-4 py-3 border-b border-border dark:border-zinc-800">
         <h3 class="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">Webhook deliveries</h3>
       </div>
