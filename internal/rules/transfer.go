@@ -72,6 +72,15 @@ func Decode(data []byte) ([]TransferRule, error) {
 	if err := ValidateImport(f.Rules); err != nil {
 		return nil, err
 	}
+	// Store the default operator implicitly, as the editor does, so an explicit
+	// "matches" in a file doesn't show up as a change in the import preview.
+	for i := range f.Rules {
+		for j := range f.Rules[i].Match.Conditions {
+			if c := &f.Rules[i].Match.Conditions[j]; c.Operator == models.OperatorMatches {
+				c.Operator = ""
+			}
+		}
+	}
 	return f.Rules, nil
 }
 

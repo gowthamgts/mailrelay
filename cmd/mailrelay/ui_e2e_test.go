@@ -853,3 +853,89 @@ func TestUI_RuleConditionOperators(t *testing.T) {
 		t.Error("pattern visible for is not present after reopening")
 	}
 }
+
+// TestUI_RuleConditionQuotesAndLayout reopens a rule whose patterns contain
+// quotes (including an attribute-injection attempt) and checks the condition
+// rows fit the form at every width.
+func TestUI_RuleConditionQuotesAndLayout(t *testing.T) {
+	ctx := context.Background()
+	h := newUIHarness(t)
+	page := newPage(t, pwSetup(t))
+
+	injection := `" autofocus onfocus="window.__pwned=1`
+	conds := []models.MatchCondition{
+		{Field: "subject", Operator: "contains", Pattern: `say "hi" it's <b>`},
+		{Field: "header", Header: `X-"Q'`, Operator: "equals", Pattern: injection},
+		{Field: "header", Header: "List-Id", Operator: "present"},
+	}
+	rule := &models.RuleRecord{Name: "quotes", Enabled: true, Match: models.MatcherConfig{Mode: "all", Conditions: conds},
+		Webhook: models.WebhookConfig{URL: "https://example.com/hook", Method: "POST"}}
+	if err := h.store.SaveRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := page.Goto(h.url("/rules")); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator("[data-rule-name='quotes'] button[aria-label='Edit rule']").Click(); err != nil {
+		t.Fatal(err)
+	}
+	waitForSelector(t, page, "#form-modal:not(.hidden)")
+
+	rows := page.Locator(".condition-row")
+	for i, c := range conds[:2] {
+		if v, _ := rows.Nth(i).Locator("input[name=cond_pattern]").InputValue(); v != c.Pattern {
+			t.Errorf("row %d pattern = %q, want %q", i, v, c.Pattern)
+		}
+	}
+	if v, _ := rows.Nth(1).Locator(".cond-header-input").InputValue(); v != conds[1].Header {
+		t.Errorf("header name = %q, want %q", v, conds[1].Header)
+	}
+	if n, _ := page.Locator("#conditions-list [onfocus], #conditions-list [autofocus]").Count(); n != 0 {
+		t.Errorf("pattern injected %d attributes into the form", n)
+	}
+	if pwned, _ := page.Evaluate("() => window.__pwned === 1"); pwned == true {
+		t.Error("injected handler ran")
+	}
+
+	// The header row is the widest: field, header name, operator, pattern, remove.
+	for _, width := range []int{390, 640, 660, 686, 768, 1280} {
+		if err := page.SetViewportSize(width, 900); err != nil {
+			t.Fatal(err)
+		}
+		fits, err := page.Evaluate(`() => {
+			const row = document.querySelectorAll('.condition-row')[1].firstElementChild;
+			const btn = row.querySelector('button[aria-label="Remove condition"]').getBoundingClientRect();
+			const panel = document.getElementById('form-panel').getBoundingClientRect();
+			return row.scrollWidth <= row.clientWidth && btn.right <= panel.right;
+		}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fits != true {
+			t.Errorf("header condition row overflows the form at %dpx", width)
+		}
+		// The × never wraps onto a line of its own: it sits beside the pattern,
+		// or beside the operator when there is no pattern.
+		alone, err := page.Evaluate(`() => [...document.querySelectorAll('.condition-row')].some(r => {
+			const x = r.querySelector('button[aria-label="Remove condition"]').getBoundingClientRect().top;
+			const p = r.querySelector('input[name=cond_pattern]');
+			const anchor = p.offsetParent ? p : r.querySelector('select[name=cond_operator]');
+			return anchor.getBoundingClientRect().top !== x;
+		})`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if alone == true {
+			t.Errorf("remove button wraps onto its own line at %dpx", width)
+		}
+	}
+	// With room to spare, the row stays on one line.
+	oneLine, _ := page.Evaluate(`() => {
+		const kids = [...document.querySelectorAll('.condition-row')[1].firstElementChild.children].filter(el => el.offsetParent);
+		return kids.every(el => el.getBoundingClientRect().top === kids[0].getBoundingClientRect().top);
+	}`)
+	if oneLine != true {
+		t.Error("header condition row wraps at 1280px")
+	}
+}

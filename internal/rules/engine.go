@@ -91,6 +91,12 @@ func matchCondition(c models.MatchCondition, email *models.ParsedEmail) bool {
 	if !ok {
 		return false
 	}
+	// Validation requires a pattern for these operators. If one slips through
+	// (e.g. a hand-edited database), never match: every string contains "",
+	// and the negated operators would otherwise match every email.
+	if c.NeedsPattern() && strings.TrimSpace(c.Pattern) == "" {
+		return false
+	}
 
 	switch c.EffectiveOperator() {
 	case models.OperatorMatches:
@@ -147,7 +153,18 @@ func conditionValues(c models.MatchCondition, email *models.ParsedEmail) (values
 		values, present = email.Headers[textproto.CanonicalMIMEHeaderKey(c.Header)]
 		return values, present, true
 	case "body":
-		values = []string{email.TextBody, email.HTMLBody}
+		// A plain-text-only email has an empty HTML part (and vice versa); skip
+		// it so negated operators aren't decided by the part that isn't there.
+		// An email with no body at all is still treated as empty text.
+		values = nil
+		for _, part := range []string{email.TextBody, email.HTMLBody} {
+			if strings.TrimSpace(part) != "" {
+				values = append(values, part)
+			}
+		}
+		if values == nil {
+			values = []string{""}
+		}
 	default:
 		return nil, false, false
 	}

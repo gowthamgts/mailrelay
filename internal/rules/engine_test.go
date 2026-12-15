@@ -253,6 +253,12 @@ func TestMatchConditionOperators(t *testing.T) {
 		{"header without name never matches", models.MatchCondition{Field: "header", Operator: "not_present"}, false},
 		{"unknown field never matches", models.MatchCondition{Field: "nope", Operator: "not_present"}, false},
 		{"unknown operator never matches", models.MatchCondition{Field: "from", Operator: "bogus", Pattern: "*"}, false},
+		{"text-only body ignores empty html part", models.MatchCondition{Field: "body", Pattern: "/^$/"}, false},
+		{"text-only body not matches empty", models.MatchCondition{Field: "body", Operator: "not_matches", Pattern: "/^$/"}, true},
+		{"empty pattern: contains never matches", models.MatchCondition{Field: "subject", Operator: "contains", Pattern: " "}, false},
+		{"empty pattern: not contains never matches", models.MatchCondition{Field: "subject", Operator: "not_contains"}, false},
+		{"empty pattern: equals never matches", models.MatchCondition{Field: "subject", Operator: "equals"}, false},
+		{"empty pattern: not matches never matches", models.MatchCondition{Field: "subject", Operator: "not_matches"}, false},
 	}
 
 	for _, tt := range tests {
@@ -268,6 +274,9 @@ func TestMatchConditionOperators(t *testing.T) {
 // the field set and once with it empty, so no field/operator pair goes untested.
 func TestOperatorsOnEveryField(t *testing.T) {
 	// set fills the field with value; value is what the condition sees.
+	// Single-value fields count as empty text when unset, so patterns that
+	// match "" (like *) still pass; list fields and headers have no values.
+	single := map[string]bool{"from": true, "mail_from": true, "subject": true, "from_domain": true, "mail_from_domain": true, "body": true}
 	fields := []struct {
 		field, header, value string
 		set                  func(e *models.ParsedEmail)
@@ -297,6 +306,10 @@ func TestOperatorsOnEveryField(t *testing.T) {
 			{"matches", f.value, true, false},
 			{"matches", glob, true, false},
 			{"matches", "zzz*", false, false},
+			{"matches", "*", true, single[f.field]},
+			{"matches", "/.*/", true, single[f.field]},
+			{"not_matches", "*", false, !single[f.field]},
+			{"not_matches", "/.*/", false, !single[f.field]},
 			{"not_matches", f.value, false, true},
 			{"not_matches", glob, false, true},
 			{"not_matches", "zzz*", true, true},
@@ -323,5 +336,26 @@ func TestOperatorsOnEveryField(t *testing.T) {
 				t.Errorf("%s %s %q on empty field = %v, want %v", f.field, c.op, c.pattern, got, c.none)
 			}
 		}
+	}
+}
+
+func TestBodyParts(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		email *models.ParsedEmail
+		cond  models.MatchCondition
+		want  bool
+	}{
+		{"html-only body ignores empty text part", &models.ParsedEmail{HTMLBody: "<p>hi</p>"}, models.MatchCondition{Field: "body", Operator: "not_matches", Pattern: "/^$/"}, true},
+		{"both parts are searched", &models.ParsedEmail{TextBody: "plain", HTMLBody: "<b>rich</b>"}, models.MatchCondition{Field: "body", Operator: "contains", Pattern: "rich"}, true},
+		{"not contains checks both parts", &models.ParsedEmail{TextBody: "plain", HTMLBody: "<b>rich</b>"}, models.MatchCondition{Field: "body", Operator: "not_contains", Pattern: "rich"}, false},
+		{"no body still matches * as before", &models.ParsedEmail{}, models.MatchCondition{Field: "body", Pattern: "*"}, true},
+		{"whitespace-only part is skipped", &models.ParsedEmail{TextBody: "hello", HTMLBody: "  \n"}, models.MatchCondition{Field: "body", Pattern: "/^\\s*$/"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := matchCondition(tt.cond, tt.email); got != tt.want {
+				t.Errorf("matchCondition(%+v) = %v, want %v", tt.cond, got, tt.want)
+			}
+		})
 	}
 }

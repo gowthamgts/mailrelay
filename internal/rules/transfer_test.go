@@ -154,6 +154,13 @@ func TestExportImportKeepsOperators(t *testing.T) {
 		conds = append(conds, c)
 	}
 	conds = append(conds, models.MatchCondition{Field: "header", Header: "List-Id", Operator: models.OperatorPresent})
+	// An explicit "matches" imports as the implicit default, like the editor stores it.
+	want := append([]models.MatchCondition(nil), conds...)
+	for i := range want {
+		if want[i].Operator == models.OperatorMatches {
+			want[i].Operator = ""
+		}
+	}
 	records := []models.RuleRecord{{Name: "all-ops", Enabled: true, Match: models.MatcherConfig{Mode: "any", Conditions: conds},
 		Webhook: models.WebhookConfig{URL: "https://example.com/hook", Method: "POST"}}}
 
@@ -167,8 +174,8 @@ func TestExportImportKeepsOperators(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Decode: %v\n%s", err, b)
 			}
-			if !reflect.DeepEqual(got[0].Match.Conditions, conds) {
-				t.Errorf("conditions = %+v, want %+v", got[0].Match.Conditions, conds)
+			if !reflect.DeepEqual(got[0].Match.Conditions, want) {
+				t.Errorf("conditions = %+v, want %+v", got[0].Match.Conditions, want)
 			}
 			// The default operator stays implicit, so old exports and new ones look alike.
 			if n := strings.Count(string(b), "operator"); n != len(models.MatchOperators)+1 {
