@@ -97,7 +97,13 @@ Each queued delivery keeps its payload, webhook configuration and effective retr
 Rules can be edited or imported in the web UI and take effect immediately. Each rule has **conditions** and a **webhook**.
 
 - **Fields**: From, To, CC, Subject, Body, any header, the SMTP envelope (`MAIL FROM` / `RCPT TO`), and the domain of each address.
-- **Patterns**: globs by default (`alerts@*`, `*.example.com`); wrap a pattern in slashes for a regex (`/^\[URGENT\]/`, or `/(?i)invoice/` to ignore case).
+- **Operators**: each condition compares its field with one of:
+  - `matches` (default) / `not matches`: the value matches a pattern. Patterns are globs by default (`alerts@*`, `*.example.com`); wrap a pattern in slashes for a regex (`/^\[URGENT\]/`, or `/(?i)invoice/` to ignore case).
+  - `equals` / `not equals`: the whole value is exactly the text, ignoring case and surrounding spaces. No globs or regex.
+  - `contains` / `not contains`: the value includes the text anywhere, ignoring case. The text is literal (no globs or regex), and spaces around it are ignored.
+  - `is present` / `is not present`: the field has a value, or a header exists. No pattern needed.
+- For fields with several values (To, CC, `RCPT TO`, repeated headers), the positive operators need one value to match, and `not matches`, `not equals` and `not contains` need none to match. The editor points this out when you pick one.
+- An empty From, Subject, Body, `MAIL FROM` or domain counts as empty text, so a pattern that matches empty text, like `*`, still passes. When there are no To, CC or `RCPT TO` addresses, or the header is missing, there's nothing to compare: positive operators fail and negated ones pass. To check whether a field has a value at all, use `is present`.
 - **Match all or any** of the conditions. A rule with no conditions matches every email.
 - Every matching rule fires, not just the first one.
 - Optionally set a **Signing secret** per rule (or click **Generate**) to authenticate requests with HMAC-SHA256. Saved secrets are masked; blank edits keep them, and **Clear saved secret** disables signing.

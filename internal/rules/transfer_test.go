@@ -1,6 +1,8 @@
 package rules
 
 import (
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -20,6 +22,18 @@ func TestImportValidation(t *testing.T) {
 		}},
 		{"field", func(r *models.RuleRecord) {
 			r.Match.Conditions = []models.MatchCondition{{Field: "unknown", Pattern: "*"}}
+		}},
+		{"operator", func(r *models.RuleRecord) {
+			r.Match.Conditions = []models.MatchCondition{{Field: "from", Operator: "starts_with", Pattern: "*"}}
+		}},
+		{"glob with not_matches", func(r *models.RuleRecord) {
+			r.Match.Conditions = []models.MatchCondition{{Field: "from", Operator: "not_matches", Pattern: "["}}
+		}},
+		{"pattern with present", func(r *models.RuleRecord) {
+			r.Match.Conditions = []models.MatchCondition{{Field: "from", Operator: "present", Pattern: "*"}}
+		}},
+		{"missing pattern with contains", func(r *models.RuleRecord) {
+			r.Match.Conditions = []models.MatchCondition{{Field: "from", Operator: "not_contains"}}
 		}},
 		{"template", func(r *models.RuleRecord) { r.Webhook.PayloadTemplate = "{{ broken }}" }},
 		{"url", func(r *models.RuleRecord) { r.Webhook.URL = "/relative" }},
@@ -49,6 +63,26 @@ rules: []`} {
 	r := TransferRule{Name: "same", Webhook: models.WebhookConfig{URL: "https://example.com"}}
 	if err := ValidateImport([]TransferRule{r, r}); err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Fatal(err)
+	}
+}
+
+func TestValidateOperators(t *testing.T) {
+	for _, c := range []models.MatchCondition{
+		{Field: "subject", Pattern: "*"},
+		{Field: "subject", Operator: "matches", Pattern: "*"},
+		{Field: "subject", Operator: "not_matches", Pattern: "/x/"},
+		{Field: "subject", Operator: "equals", Pattern: "[unbalanced"},
+		{Field: "subject", Operator: "not_equals", Pattern: "/not a regex"},
+		{Field: "subject", Operator: "contains", Pattern: "[unbalanced"},
+		{Field: "subject", Operator: "not_contains", Pattern: "/not a regex"},
+		{Field: "cc", Operator: "present"},
+		{Field: "header", Header: "List-Id", Operator: "not_present"},
+	} {
+		r := models.RuleRecord{Name: "test", Webhook: models.WebhookConfig{URL: "https://example.com", Method: "POST"}}
+		r.Match.Conditions = []models.MatchCondition{c}
+		if err := Validate(&r); err != nil {
+			t.Errorf("Validate(%+v) = %v", c, err)
+		}
 	}
 }
 
@@ -107,5 +141,64 @@ func TestDecodeRejectsMalformedFiles(t *testing.T) {
 				t.Fatal("invalid file accepted")
 			}
 		})
+	}
+}
+
+func TestExportImportKeepsOperators(t *testing.T) {
+	var conds []models.MatchCondition
+	for _, op := range append([]string{""}, models.MatchOperators...) {
+		c := models.MatchCondition{Field: "subject", Operator: op, Pattern: "weekly"}
+		if !c.NeedsPattern() {
+			c.Pattern = ""
+		}
+		conds = append(conds, c)
+	}
+	conds = append(conds, models.MatchCondition{Field: "header", Header: "List-Id", Operator: models.OperatorPresent})
+	// An explicit "matches" imports as the implicit default, like the editor stores it.
+	want := append([]models.MatchCondition(nil), conds...)
+	for i := range want {
+		if want[i].Operator == models.OperatorMatches {
+			want[i].Operator = ""
+		}
+	}
+	records := []models.RuleRecord{{Name: "all-ops", Enabled: true, Match: models.MatcherConfig{Mode: "any", Conditions: conds},
+		Webhook: models.WebhookConfig{URL: "https://example.com/hook", Method: "POST"}}}
+
+	for _, format := range []string{"yaml", "json"} {
+		t.Run(format, func(t *testing.T) {
+			b, err := Export(records, format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Decode(b)
+			if err != nil {
+				t.Fatalf("Decode: %v\n%s", err, b)
+			}
+			if !reflect.DeepEqual(got[0].Match.Conditions, want) {
+				t.Errorf("conditions = %+v, want %+v", got[0].Match.Conditions, want)
+			}
+			// The default operator stays implicit, so old exports and new ones look alike.
+			if n := strings.Count(string(b), "operator"); n != len(models.MatchOperators)+1 {
+				t.Errorf("operator keys = %d, want %d:\n%s", n, len(models.MatchOperators)+1, b)
+			}
+		})
+	}
+}
+
+func TestExampleRulesFileIsValid(t *testing.T) {
+	b, err := os.ReadFile("../../rules.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := Decode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := map[string]bool{}
+	for _, c := range items[0].Match.Conditions {
+		ops[c.EffectiveOperator()] = true
+	}
+	if !ops[models.OperatorMatches] || !ops[models.OperatorNotContains] || !ops[models.OperatorNotPresent] {
+		t.Errorf("example no longer shows operators: %+v", items[0].Match.Conditions)
 	}
 }

@@ -130,7 +130,8 @@
                   {{if gt $i 0}}<span class="text-[11px] font-medium text-zinc-400 dark:text-zinc-500">{{if $any}}or{{else}}and{{end}}</span>{{end}}
                   <span class="inline-flex items-center gap-1 rounded-md border border-black/[0.07] dark:border-white/[0.08] bg-zinc-50 dark:bg-white/[0.03] px-1.5 py-0.5 text-xs">
                     <span class="text-zinc-500">{{conditionField $c}}</span>
-                    <span class="font-mono text-[11px] text-zinc-800 dark:text-zinc-200">{{$c.Pattern}}</span>
+                    <span class="text-zinc-400 dark:text-zinc-500">{{conditionOperator $c}}</span>
+                    {{if $c.NeedsPattern}}<span class="font-mono text-[11px] text-zinc-800 dark:text-zinc-200">{{$c.Pattern}}</span>{{end}}
                   </span>
                   {{end}}
                 {{else}}
@@ -396,20 +397,59 @@
   {{template "common_scripts"}}
   <script>
     // ===== Condition field definitions =====
+    // placeholder: glob/regex example for "matches"; exact: literal example for
+    // "equals"; many: plural noun for fields that can hold several values.
     var CONDITION_FIELDS = [
-      { value: 'from',            label: 'From',            placeholder: '*@netflix.com' },
-      { value: 'to',              label: 'To',              placeholder: 'support@*' },
-      { value: 'cc',              label: 'CC',              placeholder: '*@team.com' },
-      { value: 'mail_from',       label: 'Mail From (envelope)', placeholder: '*@us-west-2.amazonses.com' },
-      { value: 'rcpt_to',         label: 'Rcpt To (envelope)',   placeholder: 'alerts@example.com' },
-      { value: 'subject',         label: 'Subject',         placeholder: 'ALERT* or /(?i)error/' },
-      { value: 'from_domain',     label: 'From Domain',     placeholder: '*.netflix.com' },
-      { value: 'to_domain',       label: 'To Domain',       placeholder: 'alerts.example.com' },
-      { value: 'mail_from_domain', label: 'Mail From Domain', placeholder: 'amazonses.com' },
-      { value: 'rcpt_to_domain',  label: 'Rcpt To Domain',  placeholder: 'example.com' },
-      { value: 'header',          label: 'Header',          placeholder: 'Value pattern', hasHeaderKey: true },
-      { value: 'body',            label: 'Body',            placeholder: '/error|warning/i' }
+      { value: 'from',            label: 'From',            placeholder: '*@netflix.com',  exact: 'info@netflix.com' },
+      { value: 'to',              label: 'To',              placeholder: 'support@*',      exact: 'support@example.com', many: 'To addresses' },
+      { value: 'cc',              label: 'CC',              placeholder: '*@team.com',     exact: 'lead@team.com',       many: 'CC addresses' },
+      { value: 'mail_from',       label: 'Mail From (envelope)', placeholder: '*@us-west-2.amazonses.com', exact: 'bounce@amazonses.com' },
+      { value: 'rcpt_to',         label: 'Rcpt To (envelope)',   placeholder: 'alerts@*',  exact: 'alerts@example.com',  many: 'envelope recipients' },
+      { value: 'subject',         label: 'Subject',         placeholder: 'ALERT* or /(?i)error/', exact: 'Daily report' },
+      { value: 'from_domain',     label: 'From Domain',     placeholder: '*.netflix.com',  exact: 'netflix.com' },
+      { value: 'to_domain',       label: 'To Domain',       placeholder: '*.example.com',  exact: 'alerts.example.com',  many: 'To domains' },
+      { value: 'mail_from_domain', label: 'Mail From Domain', placeholder: '*.amazonses.com', exact: 'amazonses.com' },
+      { value: 'rcpt_to_domain',  label: 'Rcpt To Domain',  placeholder: '*.example.com',  exact: 'example.com',         many: 'envelope recipient domains' },
+      { value: 'header',          label: 'Header',          placeholder: 'Value pattern',  exact: 'Header value', hasHeaderKey: true, many: 'header values' },
+      { value: 'body',            label: 'Body',            placeholder: '/error|warning/', exact: 'Exact body text' }
     ];
+
+    // negated: verb for the "none of the …" nudge on multi-value fields.
+    var CONDITION_OPERATORS = [
+      { value: 'matches',      label: 'matches' },
+      { value: 'not_matches',  label: 'not matches',  negated: 'match' },
+      { value: 'equals',       label: 'equals',       exact: true },
+      { value: 'not_equals',   label: 'not equals',   exact: true, negated: 'equal this' },
+      { value: 'contains',     label: 'contains',     placeholder: 'text to find' },
+      { value: 'not_contains', label: 'not contains', placeholder: 'text to find', negated: 'contain this' },
+      { value: 'present',      label: 'is present',     noPattern: true },
+      { value: 'not_present',  label: 'is not present', noPattern: true }
+    ];
+
+    function operatorDef(value) {
+      for (var i = 0; i < CONDITION_OPERATORS.length; i++) {
+        if (CONDITION_OPERATORS[i].value === value) return CONDITION_OPERATORS[i];
+      }
+      return CONDITION_OPERATORS[0];
+    }
+
+    function patternPlaceholder(fieldValue, operatorValue) {
+      var op = operatorDef(operatorValue), f = fieldDef(fieldValue);
+      return op.placeholder || (op.exact ? f.exact : f.placeholder);
+    }
+
+    // Negated operators on multi-value fields pass only when no value matches,
+    // which is easy to misread (e.g. "To not equals x" fails if x is one of many).
+    function updateCondNudge(row) {
+      var f = fieldDef(row.querySelector('select[name="cond_field"]').value);
+      var op = operatorDef(row.querySelector('select[name="cond_operator"]').value);
+      var nudge = row.querySelector('.cond-nudge');
+      var show = !!(f.many && op.negated);
+      nudge.classList.toggle('hidden', !show);
+      var noun = f.many;
+      if (f.hasHeaderKey) noun = (row.querySelector('.cond-header-input').value.trim() || 'header') + ' values';
+      nudge.querySelector('span').textContent = show ? 'Passes only when none of the ' + noun + ' ' + op.negated + '.' : '';
+    }
 
     function fieldDef(value) {
       for (var i = 0; i < CONDITION_FIELDS.length; i++) {
@@ -419,17 +459,19 @@
     }
 
     // ===== Condition Builder =====
-    function addCondition(field, pattern, headerKey) {
+    function addCondition(field, pattern, headerKey, operator) {
       field = field || 'from';
       pattern = pattern || '';
       headerKey = headerKey || '';
+      operator = operator || 'matches';
       var def = fieldDef(field);
+      var opDef = operatorDef(operator);
 
       var row = document.createElement('div');
-      row.className = 'condition-row flex items-start gap-2';
+      row.className = 'condition-row';
 
       // Field select
-      var selectHtml = '<select name="cond_field" onchange="onCondFieldChange(this)" class="input-field select-chevron h-9 shrink-0 w-[180px] appearance-none rounded-lg border border-black/[0.08] dark:border-white/[0.07] bg-white dark:bg-white/[0.04] pl-2.5 pr-7 text-xs dark:text-zinc-200 cursor-pointer">';
+      var selectHtml = '<select name="cond_field" onchange="onCondFieldChange(this)" class="input-field select-chevron h-9 shrink-0 w-[150px] appearance-none rounded-lg border border-black/[0.08] dark:border-white/[0.07] bg-white dark:bg-white/[0.04] pl-2.5 pr-7 text-xs dark:text-zinc-200 cursor-pointer">';
       for (var i = 0; i < CONDITION_FIELDS.length; i++) {
         var f = CONDITION_FIELDS[i];
         selectHtml += '<option value="' + f.value + '"' + (f.value === field ? ' selected' : '') + '>' + escapeHtml(f.label) + '</option>';
@@ -437,18 +479,33 @@
       selectHtml += '</select>';
 
       // Header key input (for "header" field)
-      var headerKeyHtml = '<input type="text" name="cond_header" value="' + escapeHtml(headerKey) + '" placeholder="Header name" class="cond-header-input input-field h-9 w-[140px] shrink-0 rounded-lg border border-black/[0.08] dark:border-white/[0.07] bg-white dark:bg-white/[0.04] px-2.5 text-xs font-mono dark:text-zinc-200 placeholder:text-muted-foreground dark:placeholder:text-zinc-600' + (def.hasHeaderKey ? '' : ' hidden') + '">';
+      var headerKeyHtml = '<input type="text" name="cond_header" oninput="updateCondNudge(this.closest(\'.condition-row\'))" value="' + escapeHtml(headerKey) + '" placeholder="Header name" class="cond-header-input input-field h-9 w-[120px] shrink-0 rounded-lg border border-black/[0.08] dark:border-white/[0.07] bg-white dark:bg-white/[0.04] px-2.5 text-xs font-mono dark:text-zinc-200 placeholder:text-muted-foreground dark:placeholder:text-zinc-600' + (def.hasHeaderKey ? '' : ' hidden') + '">';
 
-      // Pattern input
-      var patternHtml = '<input type="text" name="cond_pattern" value="' + escapeHtml(pattern) + '" placeholder="' + escapeHtml(def.placeholder) + '" class="input-field h-9 flex-1 min-w-0 rounded-lg border border-black/[0.08] dark:border-white/[0.07] bg-white dark:bg-white/[0.04] px-2.5 text-xs font-mono dark:text-zinc-200 placeholder:text-muted-foreground dark:placeholder:text-zinc-600">';
+      // Operator select
+      var operatorHtml = '<select name="cond_operator" aria-label="Operator" onchange="onCondOperatorChange(this)" class="input-field select-chevron h-9 shrink-0 w-[124px] appearance-none rounded-lg border border-black/[0.08] dark:border-white/[0.07] bg-white dark:bg-white/[0.04] pl-2.5 pr-7 text-xs dark:text-zinc-200 cursor-pointer">';
+      for (var j = 0; j < CONDITION_OPERATORS.length; j++) {
+        var o = CONDITION_OPERATORS[j];
+        operatorHtml += '<option value="' + o.value + '"' + (o.value === opDef.value ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>';
+      }
+      operatorHtml += '</select>';
+
+      // Pattern input (hidden for present / not present)
+      var patternHtml = '<input type="text" name="cond_pattern" value="' + escapeHtml(opDef.noPattern ? '' : pattern) + '" placeholder="' + escapeHtml(patternPlaceholder(field, opDef.value)) + '" class="input-field h-9 flex-1 min-w-0 rounded-lg border border-black/[0.08] dark:border-white/[0.07] bg-white dark:bg-white/[0.04] px-2.5 text-xs font-mono dark:text-zinc-200 placeholder:text-muted-foreground dark:placeholder:text-zinc-600' + (opDef.noPattern ? ' hidden' : '') + '">';
 
       // Remove button
-      var removeHtml = '<button type="button" onclick="removeCondition(this)" class="shrink-0 inline-flex items-center justify-center h-9 w-9 rounded-lg text-muted-foreground dark:text-zinc-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950 transition-colors">' +
+      var removeHtml = '<button type="button" onclick="removeCondition(this)" aria-label="Remove condition" class="ml-auto shrink-0 inline-flex items-center justify-center h-9 w-9 rounded-lg text-muted-foreground dark:text-zinc-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950 transition-colors">' +
         '<svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>' +
         '</button>';
 
-      row.innerHTML = selectHtml + headerKeyHtml + patternHtml + removeHtml;
+      var nudgeHtml = '<p class="cond-nudge hidden mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground dark:text-zinc-500">' +
+        '<svg class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" /></svg>' +
+        '<span></span></p>';
+
+      row.innerHTML = '<div class="flex flex-wrap items-start gap-2">' + selectHtml + headerKeyHtml + operatorHtml +
+        // Pattern and remove button wrap together, so × never sits alone on a line.
+        '<div class="cond-pattern-group flex flex-1 items-start gap-2' + (opDef.noPattern ? '' : ' min-w-[10rem]') + '">' + patternHtml + removeHtml + '</div></div>' + nudgeHtml;
       document.getElementById('conditions-list').appendChild(row);
+      updateCondNudge(row);
       updateConditionsHint();
     }
 
@@ -468,7 +525,20 @@
         headerInput.classList.add('hidden');
         headerInput.value = '';
       }
-      patternInput.placeholder = def.placeholder;
+      patternInput.placeholder = patternPlaceholder(select.value, row.querySelector('select[name="cond_operator"]').value);
+      updateCondNudge(row);
+    }
+
+    function onCondOperatorChange(select) {
+      var row = select.closest('.condition-row');
+      var opDef = operatorDef(select.value);
+      var patternInput = row.querySelector('input[name="cond_pattern"]');
+      patternInput.classList.toggle('hidden', !!opDef.noPattern);
+      // With no pattern, the group is just the × button and shouldn't force a wrap.
+      row.querySelector('.cond-pattern-group').classList.toggle('min-w-[10rem]', !opDef.noPattern);
+      if (opDef.noPattern) patternInput.value = '';
+      patternInput.placeholder = patternPlaceholder(row.querySelector('select[name="cond_field"]').value, select.value);
+      updateCondNudge(row);
     }
 
     function updateConditionsHint() {
@@ -555,7 +625,7 @@
         if (editData.conditions && editData.conditions.length > 0) {
           for (var i = 0; i < editData.conditions.length; i++) {
             var c = editData.conditions[i];
-            addCondition(c.field, c.pattern, c.header || '');
+            addCondition(c.field, c.pattern, c.header || '', c.operator || 'matches');
           }
         }
 
@@ -607,10 +677,12 @@
       }, 150);
     }
 
+    // Safe for text and for quoted attribute values: innerHTML alone leaves
+    // quotes as-is, which would let a saved pattern break out of value="…".
     function escapeHtml(str) {
       var div = document.createElement('div');
       div.appendChild(document.createTextNode(str));
-      return div.innerHTML;
+      return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
     // Close modal on Escape

@@ -117,6 +117,46 @@ func TestRulesImportDiffAndApply(t *testing.T) {
 	}
 }
 
+func TestRulesImportExplicitMatchesIsUnchanged(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	// Saved the way the editor saves it: the default operator is implicit.
+	saved := models.RuleRecord{Name: "invoices", Enabled: true, Match: models.MatcherConfig{Mode: "all", Conditions: []models.MatchCondition{
+		{Field: "subject", Pattern: "invoice*"},
+	}}, Webhook: models.WebhookConfig{URL: "https://example.com", Method: "POST"}}
+	if err := env.store.SaveRule(ctx, &saved); err != nil {
+		t.Fatal(err)
+	}
+	file := `version: 1
+rules:
+  - name: invoices
+    enabled: true
+    position: 0
+    match:
+      mode: all
+      conditions:
+        - field: subject
+          operator: matches
+          pattern: invoice*
+    webhook:
+      url: https://example.com
+      method: POST
+`
+	rec := httptest.NewRecorder()
+	env.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/rules/import?mode=merge", strings.NewReader(file)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", rec.Code, rec.Body.String())
+	}
+	var changes []importChange
+	if err := json.Unmarshal(rec.Body.Bytes(), &changes); err != nil {
+		t.Fatal(err)
+	}
+	want := []importChange{{Name: "invoices", Action: "unchanged"}}
+	if !reflect.DeepEqual(changes, want) {
+		t.Fatalf("diff = %#v, want %#v", changes, want)
+	}
+}
+
 type failedRulesBody struct{}
 
 func (failedRulesBody) Read([]byte) (int, error) { return 0, errors.New("upload interrupted") }

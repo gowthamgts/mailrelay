@@ -1888,3 +1888,64 @@ func TestE2E_QueuePersistenceFailure(t *testing.T) {
 		t.Fatalf("SMTP error=%v, want temporary 451", err)
 	}
 }
+
+// TestE2E_ConditionOperators sends real mail through SMTP and checks which
+// rules fire for each operator, including negation over several recipients.
+func TestE2E_ConditionOperators(t *testing.T) {
+	h := newTestHarness(t, smtpCfg(t))
+
+	type expect struct {
+		name  string
+		cond  models.MatchCondition
+		fires bool
+		calls *atomic.Int32
+	}
+	cases := []*expect{
+		{name: "matches glob", cond: models.MatchCondition{Field: "from", Pattern: "*@example.com"}, fires: true},
+		{name: "not matches", cond: models.MatchCondition{Field: "from", Operator: "not_matches", Pattern: "*@other.com"}, fires: true},
+		{name: "equals exact", cond: models.MatchCondition{Field: "from", Operator: "equals", Pattern: "Alice@Example.com"}, fires: true},
+		{name: "equals is literal", cond: models.MatchCondition{Field: "from", Operator: "equals", Pattern: "*@example.com"}, fires: false},
+		{name: "not equals one of many", cond: models.MatchCondition{Field: "to", Operator: "not_equals", Pattern: "ops@dest.com"}, fires: false},
+		{name: "not equals none of many", cond: models.MatchCondition{Field: "to", Operator: "not_equals", Pattern: "ceo@dest.com"}, fires: true},
+		{name: "contains", cond: models.MatchCondition{Field: "subject", Operator: "contains", Pattern: "REPORT"}, fires: true},
+		{name: "not contains", cond: models.MatchCondition{Field: "subject", Operator: "not_contains", Pattern: "spam"}, fires: true},
+		{name: "not contains hit", cond: models.MatchCondition{Field: "body", Operator: "not_contains", Pattern: "numbers"}, fires: false},
+		{name: "header present", cond: models.MatchCondition{Field: "header", Header: "List-Id", Operator: "present"}, fires: true},
+		{name: "header not present", cond: models.MatchCondition{Field: "header", Header: "List-Id", Operator: "not_present"}, fires: false},
+		{name: "cc not present", cond: models.MatchCondition{Field: "cc", Operator: "not_present"}, fires: true},
+		{name: "cc present", cond: models.MatchCondition{Field: "cc", Operator: "present"}, fires: false},
+	}
+	var ruleSet []models.Rule
+	for _, c := range cases {
+		hookURL, calls, _ := webhookServer(t)
+		c.calls = calls
+		ruleSet = append(ruleSet, models.Rule{
+			Name:    c.name,
+			Match:   models.MatcherConfig{Conditions: []models.MatchCondition{c.cond}},
+			Webhook: models.WebhookConfig{URL: hookURL, Method: "POST"},
+		})
+	}
+	h.engine.SetRules(ruleSet)
+
+	raw := "From: alice@example.com\r\nTo: ops@dest.com, dev@dest.com\r\nList-Id: <reports.example.com>\r\n" +
+		"Subject: Weekly report\r\n\r\nThis week's numbers."
+	if err := sendEmail(t, h.smtpAddr, "alice@example.com", []string{"ops@dest.com", "dev@dest.com"}, raw); err != nil {
+		t.Fatalf("sendEmail: %v", err)
+	}
+
+	for _, c := range cases {
+		if c.fires {
+			waitForCalls(t, c.calls, 1, 3*time.Second)
+		}
+	}
+	time.Sleep(300 * time.Millisecond) // let any unexpected deliveries land
+	for _, c := range cases {
+		want := int32(0)
+		if c.fires {
+			want = 1
+		}
+		if got := c.calls.Load(); got != want {
+			t.Errorf("rule %q: %d webhook calls, want %d", c.name, got, want)
+		}
+	}
+}

@@ -43,7 +43,9 @@ See [SMTP STARTTLS setup](self-hosting.md#smtp-starttls).
 No rule matched. Open the email and compare its fields with your rule's conditions:
 
 - Header From/To and the SMTP envelope (`MAIL FROM` / `RCPT TO`) are separate fields. For forwarded mail they're often different. Match the one that has the address you expect.
-- Globs ignore case and must match the whole value: `invoice` only matches a subject that is exactly "invoice", while `*invoice*` matches it anywhere. Regexes (`/…/`) are case-sensitive unless you add `(?i)`.
+- With `matches`, globs ignore case and must match the whole value: `invoice` only matches a subject that is exactly "invoice", while `*invoice*` matches it anywhere. Regexes (`/…/`) are case-sensitive unless you add `(?i)`. To match text anywhere in a field, `contains` is simpler.
+- `equals` takes the text literally: `*@example.com` only matches an address that is literally `*@example.com`. Use `matches` for globs and regexes.
+- `not matches`, `not equals` and `not contains` fail if any value matches. A rule with `To not equals ops@example.com` doesn't match mail sent to both ops@ and dev@.
 - Disabled rules don't match.
 
 Fix the rule, then click **Replay** to try again without waiting for another email.

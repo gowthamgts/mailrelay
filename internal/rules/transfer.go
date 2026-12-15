@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/gowthamgts/mailrelay/internal/models"
@@ -70,6 +71,15 @@ func Decode(data []byte) ([]TransferRule, error) {
 	}
 	if err := ValidateImport(f.Rules); err != nil {
 		return nil, err
+	}
+	// Store the default operator implicitly, as the editor does, so an explicit
+	// "matches" in a file doesn't show up as a change in the import preview.
+	for i := range f.Rules {
+		for j := range f.Rules[i].Match.Conditions {
+			if c := &f.Rules[i].Match.Conditions[j]; c.Operator == models.OperatorMatches {
+				c.Operator = ""
+			}
+		}
 	}
 	return f.Rules, nil
 }
@@ -144,9 +154,21 @@ func Validate(r *models.RuleRecord) error {
 		if c.Field == "header" && strings.TrimSpace(c.Header) == "" {
 			return fmt.Errorf("header conditions require a header name")
 		}
+		if !slices.Contains(models.MatchOperators, c.EffectiveOperator()) {
+			return fmt.Errorf("unknown match operator %q", c.Operator)
+		}
 		p := strings.TrimSpace(c.Pattern)
+		if !c.NeedsPattern() {
+			if p != "" {
+				return fmt.Errorf("%s conditions take no pattern", c.Operator)
+			}
+			continue
+		}
 		if p == "" {
 			return fmt.Errorf("condition pattern is required")
+		}
+		if !c.IsPatternMatch() {
+			continue
 		}
 		var err error
 		if len(p) >= 2 && p[0] == '/' && p[len(p)-1] == '/' {
