@@ -87,45 +87,104 @@ func matchRule(m models.MatcherConfig, email *models.ParsedEmail) bool {
 
 // matchCondition evaluates a single condition against the email.
 func matchCondition(c models.MatchCondition, email *models.ParsedEmail) bool {
-	switch c.Field {
-	case "from":
-		return matchPattern(c.Pattern, email.From)
-	case "to":
-		return matchAny(c.Pattern, email.To)
-	case "cc":
-		return matchAny(c.Pattern, email.CC)
-	case "mail_from":
-		return matchPattern(c.Pattern, email.EnvelopeFrom)
-	case "rcpt_to":
-		return matchAny(c.Pattern, email.EnvelopeTo)
-	case "subject":
-		return matchPattern(c.Pattern, email.Subject)
-	case "from_domain":
-		return matchPattern(c.Pattern, email.HeaderFromDomain())
-	case "to_domain":
-		return matchAny(c.Pattern, email.HeaderToDomains())
-	case "mail_from_domain":
-		return matchPattern(c.Pattern, email.FromDomain())
-	case "rcpt_to_domain":
-		return matchAny(c.Pattern, email.ToDomains())
-	case "header":
-		if c.Header == "" {
-			return false
-		}
-		// mail.Header is a map[string][]string; use textproto canonical form.
-		values := email.Headers[textproto.CanonicalMIMEHeaderKey(c.Header)]
+	values, present, ok := conditionValues(c, email)
+	if !ok {
+		return false
+	}
+
+	switch c.EffectiveOperator() {
+	case models.OperatorMatches:
 		return matchAny(c.Pattern, values)
-	case "body":
-		return matchPattern(c.Pattern, email.TextBody) || matchPattern(c.Pattern, email.HTMLBody)
+	case models.OperatorNotMatches:
+		return !matchAny(c.Pattern, values)
+	case models.OperatorEquals:
+		return equalsAny(c.Pattern, values)
+	case models.OperatorNotEquals:
+		return !equalsAny(c.Pattern, values)
+	case models.OperatorContains:
+		return containsAny(c.Pattern, values)
+	case models.OperatorNotContains:
+		return !containsAny(c.Pattern, values)
+	case models.OperatorPresent:
+		return present
+	case models.OperatorNotPresent:
+		return !present
 	default:
 		return false
 	}
+}
+
+// conditionValues returns the email values a condition's field refers to and
+// whether the field is present. ok is false for unknown or incomplete fields,
+// which never match regardless of operator.
+func conditionValues(c models.MatchCondition, email *models.ParsedEmail) (values []string, present, ok bool) {
+	switch c.Field {
+	case "from":
+		values = []string{email.From}
+	case "to":
+		values = email.To
+	case "cc":
+		values = email.CC
+	case "mail_from":
+		values = []string{email.EnvelopeFrom}
+	case "rcpt_to":
+		values = email.EnvelopeTo
+	case "subject":
+		values = []string{email.Subject}
+	case "from_domain":
+		values = []string{email.HeaderFromDomain()}
+	case "to_domain":
+		values = email.HeaderToDomains()
+	case "mail_from_domain":
+		values = []string{email.FromDomain()}
+	case "rcpt_to_domain":
+		values = email.ToDomains()
+	case "header":
+		if c.Header == "" {
+			return nil, false, false
+		}
+		// mail.Header is a map[string][]string; use textproto canonical form.
+		values, present = email.Headers[textproto.CanonicalMIMEHeaderKey(c.Header)]
+		return values, present, true
+	case "body":
+		values = []string{email.TextBody, email.HTMLBody}
+	default:
+		return nil, false, false
+	}
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return values, true, true
+		}
+	}
+	return values, false, true
 }
 
 // matchAny returns true if the pattern matches any value in the list (OR logic).
 func matchAny(pattern string, values []string) bool {
 	for _, v := range values {
 		if matchPattern(pattern, v) {
+			return true
+		}
+	}
+	return false
+}
+
+// equalsAny returns true if any value equals s, ignoring case and surrounding whitespace.
+func equalsAny(s string, values []string) bool {
+	s = strings.TrimSpace(s)
+	for _, v := range values {
+		if strings.EqualFold(strings.TrimSpace(v), s) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsAny returns true if any value contains the substring (case-insensitive).
+func containsAny(substr string, values []string) bool {
+	substr = strings.ToLower(strings.TrimSpace(substr))
+	for _, v := range values {
+		if strings.Contains(strings.ToLower(v), substr) {
 			return true
 		}
 	}

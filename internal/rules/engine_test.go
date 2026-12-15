@@ -199,3 +199,66 @@ func TestEngineMatch(t *testing.T) {
 		t.Errorf("expected nil matches, got %v", got)
 	}
 }
+
+func TestMatchConditionOperators(t *testing.T) {
+	email := &models.ParsedEmail{
+		From:         "Alerts@Example.com",
+		To:           []string{"ops@dest.com", "dev@dest.com"},
+		EnvelopeFrom: "bounce@ses.example.com",
+		EnvelopeTo:   []string{"ops@dest.com"},
+		Subject:      "[URGENT] Disk usage high",
+		TextBody:     "please check the server",
+		Headers:      map[string][]string{"X-Priority": {"1"}, "X-Empty": {""}},
+	}
+
+	tests := []struct {
+		name string
+		cond models.MatchCondition
+		want bool
+	}{
+		{"empty operator is matches", models.MatchCondition{Field: "from", Pattern: "*@example.com"}, true},
+		{"matches glob", models.MatchCondition{Field: "from", Operator: "matches", Pattern: "alerts@*"}, true},
+		{"matches regex", models.MatchCondition{Field: "subject", Operator: "matches", Pattern: "/^\\[URGENT\\]/"}, true},
+		{"not matches", models.MatchCondition{Field: "from", Operator: "not_matches", Pattern: "*@other.com"}, true},
+		{"not matches miss", models.MatchCondition{Field: "from", Operator: "not_matches", Pattern: "*@example.com"}, false},
+		{"not matches multi-value: one matches", models.MatchCondition{Field: "to", Operator: "not_matches", Pattern: "dev@*"}, false},
+		{"equals exact, case-insensitive", models.MatchCondition{Field: "from", Operator: "equals", Pattern: " alerts@example.COM "}, true},
+		{"equals is literal, not glob", models.MatchCondition{Field: "from", Operator: "equals", Pattern: "*@example.com"}, false},
+		{"equals is literal, not regex", models.MatchCondition{Field: "subject", Operator: "equals", Pattern: "/URGENT/"}, false},
+		{"equals whole value only", models.MatchCondition{Field: "subject", Operator: "equals", Pattern: "Disk usage high"}, false},
+		{"equals miss", models.MatchCondition{Field: "from", Operator: "equals", Pattern: "x@example.com"}, false},
+		{"not equals", models.MatchCondition{Field: "from", Operator: "not_equals", Pattern: "x@example.com"}, true},
+		{"not equals miss", models.MatchCondition{Field: "from", Operator: "not_equals", Pattern: "ALERTS@example.com"}, false},
+		{"not equals is literal", models.MatchCondition{Field: "from", Operator: "not_equals", Pattern: "*@example.com"}, true},
+		{"not equals multi-value: none match", models.MatchCondition{Field: "to", Operator: "not_equals", Pattern: "ceo@dest.com"}, true},
+		{"not equals multi-value: one matches", models.MatchCondition{Field: "to", Operator: "not_equals", Pattern: "dev@dest.com"}, false},
+		{"contains case-insensitive", models.MatchCondition{Field: "subject", Operator: "contains", Pattern: "disk USAGE"}, true},
+		{"contains is literal, not glob", models.MatchCondition{Field: "subject", Operator: "contains", Pattern: "disk*"}, false},
+		{"contains is literal, not regex", models.MatchCondition{Field: "subject", Operator: "contains", Pattern: "[urgent]"}, true},
+		{"contains miss", models.MatchCondition{Field: "subject", Operator: "contains", Pattern: "memory"}, false},
+		{"contains body", models.MatchCondition{Field: "body", Operator: "contains", Pattern: "server"}, true},
+		{"not contains", models.MatchCondition{Field: "subject", Operator: "not_contains", Pattern: "memory"}, true},
+		{"not contains miss", models.MatchCondition{Field: "subject", Operator: "not_contains", Pattern: "urgent"}, false},
+		{"not contains multi-value", models.MatchCondition{Field: "to", Operator: "not_contains", Pattern: "dev@"}, false},
+		{"present", models.MatchCondition{Field: "subject", Operator: "present"}, true},
+		{"present missing cc", models.MatchCondition{Field: "cc", Operator: "present"}, false},
+		{"not present missing cc", models.MatchCondition{Field: "cc", Operator: "not_present"}, true},
+		{"not present html body", models.MatchCondition{Field: "body", Operator: "not_present"}, false},
+		{"header present", models.MatchCondition{Field: "header", Header: "x-priority", Operator: "present"}, true},
+		{"empty header is present", models.MatchCondition{Field: "header", Header: "X-Empty", Operator: "present"}, true},
+		{"header not present", models.MatchCondition{Field: "header", Header: "List-Id", Operator: "not_present"}, true},
+		{"header not present miss", models.MatchCondition{Field: "header", Header: "X-Priority", Operator: "not_present"}, false},
+		{"missing header not matches", models.MatchCondition{Field: "header", Header: "List-Id", Operator: "not_matches", Pattern: "*"}, true},
+		{"header without name never matches", models.MatchCondition{Field: "header", Operator: "not_present"}, false},
+		{"unknown field never matches", models.MatchCondition{Field: "nope", Operator: "not_present"}, false},
+		{"unknown operator never matches", models.MatchCondition{Field: "from", Operator: "bogus", Pattern: "*"}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := matchCondition(tt.cond, email); got != tt.want {
+				t.Errorf("matchCondition(%+v) = %v, want %v", tt.cond, got, tt.want)
+			}
+		})
+	}
+}

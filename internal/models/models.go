@@ -181,11 +181,51 @@ type WebUIConfig struct {
 	RawEmailDir   string `json:"raw_email_dir" koanf:"raw_email_dir"`
 }
 
+// Condition operators. An empty operator means OperatorMatches, which is how
+// rules behaved before operators existed.
+const (
+	OperatorMatches     = "matches"      // value matches the glob or /regex/ pattern
+	OperatorNotMatches  = "not_matches"  // no value matches the glob or /regex/ pattern
+	OperatorEquals      = "equals"       // value is exactly the pattern (case-insensitive)
+	OperatorNotEquals   = "not_equals"   // no value is exactly the pattern
+	OperatorContains    = "contains"     // value contains the pattern as a substring (case-insensitive)
+	OperatorNotContains = "not_contains" // no value contains the pattern as a substring
+	OperatorPresent     = "present"      // field has a non-empty value (headers: the header exists)
+	OperatorNotPresent  = "not_present"  // field is empty or missing
+)
+
+// MatchOperators lists every valid condition operator.
+var MatchOperators = []string{
+	OperatorMatches, OperatorNotMatches, OperatorEquals, OperatorNotEquals, OperatorContains, OperatorNotContains, OperatorPresent, OperatorNotPresent,
+}
+
 // MatchCondition is a single condition in a rule's matcher.
 type MatchCondition struct {
-	Field   string `json:"field"`            // "from", "to", "cc", "mail_from", "rcpt_to", "subject", "header", "body"
-	Pattern string `json:"pattern"`          // glob or /regex/
-	Header  string `json:"header,omitempty"` // header name, only used when Field is "header"
+	Field    string `json:"field"`              // "from", "to", "cc", "mail_from", "rcpt_to", "subject", "header", "body"
+	Operator string `json:"operator,omitempty"` // one of MatchOperators; empty means "matches"
+	Pattern  string `json:"pattern,omitempty"`  // glob or /regex/ for matches, literal text otherwise; unused for present
+	Header   string `json:"header,omitempty"`   // header name, only used when Field is "header"
+}
+
+// EffectiveOperator returns "matches" if Operator is empty.
+func (c MatchCondition) EffectiveOperator() string {
+	if c.Operator == "" {
+		return OperatorMatches
+	}
+	return c.Operator
+}
+
+// NeedsPattern reports whether the condition's operator compares against a pattern.
+func (c MatchCondition) NeedsPattern() bool {
+	op := c.EffectiveOperator()
+	return op != OperatorPresent && op != OperatorNotPresent
+}
+
+// IsPatternMatch reports whether the condition's pattern is a glob or /regex/
+// rather than literal text.
+func (c MatchCondition) IsPatternMatch() bool {
+	op := c.EffectiveOperator()
+	return op == OperatorMatches || op == OperatorNotMatches
 }
 
 // MatcherConfig defines the matching criteria for a rule.

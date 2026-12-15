@@ -21,6 +21,18 @@ func TestImportValidation(t *testing.T) {
 		{"field", func(r *models.RuleRecord) {
 			r.Match.Conditions = []models.MatchCondition{{Field: "unknown", Pattern: "*"}}
 		}},
+		{"operator", func(r *models.RuleRecord) {
+			r.Match.Conditions = []models.MatchCondition{{Field: "from", Operator: "starts_with", Pattern: "*"}}
+		}},
+		{"glob with not_matches", func(r *models.RuleRecord) {
+			r.Match.Conditions = []models.MatchCondition{{Field: "from", Operator: "not_matches", Pattern: "["}}
+		}},
+		{"pattern with present", func(r *models.RuleRecord) {
+			r.Match.Conditions = []models.MatchCondition{{Field: "from", Operator: "present", Pattern: "*"}}
+		}},
+		{"missing pattern with contains", func(r *models.RuleRecord) {
+			r.Match.Conditions = []models.MatchCondition{{Field: "from", Operator: "not_contains"}}
+		}},
 		{"template", func(r *models.RuleRecord) { r.Webhook.PayloadTemplate = "{{ broken }}" }},
 		{"url", func(r *models.RuleRecord) { r.Webhook.URL = "/relative" }},
 		{"header", func(r *models.RuleRecord) { r.Webhook.Headers = map[string]string{"Authorization": "x\r\ny"} }},
@@ -49,6 +61,26 @@ rules: []`} {
 	r := TransferRule{Name: "same", Webhook: models.WebhookConfig{URL: "https://example.com"}}
 	if err := ValidateImport([]TransferRule{r, r}); err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Fatal(err)
+	}
+}
+
+func TestValidateOperators(t *testing.T) {
+	for _, c := range []models.MatchCondition{
+		{Field: "subject", Pattern: "*"},
+		{Field: "subject", Operator: "matches", Pattern: "*"},
+		{Field: "subject", Operator: "not_matches", Pattern: "/x/"},
+		{Field: "subject", Operator: "equals", Pattern: "[unbalanced"},
+		{Field: "subject", Operator: "not_equals", Pattern: "/not a regex"},
+		{Field: "subject", Operator: "contains", Pattern: "[unbalanced"},
+		{Field: "subject", Operator: "not_contains", Pattern: "/not a regex"},
+		{Field: "cc", Operator: "present"},
+		{Field: "header", Header: "List-Id", Operator: "not_present"},
+	} {
+		r := models.RuleRecord{Name: "test", Webhook: models.WebhookConfig{URL: "https://example.com", Method: "POST"}}
+		r.Match.Conditions = []models.MatchCondition{c}
+		if err := Validate(&r); err != nil {
+			t.Errorf("Validate(%+v) = %v", c, err)
+		}
 	}
 }
 

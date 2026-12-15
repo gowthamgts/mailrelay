@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -657,6 +658,33 @@ func TestParseRuleFormErrors(t *testing.T) {
 	rule, msg := parseRuleForm(req)
 	if msg != "" || rule.Webhook.Method != "POST" || rule.Match.Mode != "all" || rule.Webhook.Headers != nil {
 		t.Errorf("defaults not applied: %q %+v", msg, rule)
+	}
+}
+
+func TestParseRuleFormOperators(t *testing.T) {
+	form := url.Values{
+		"name":          {"r"},
+		"webhook_url":   {"https://example.com"},
+		"cond_field":    {"from", "subject", "header", "cc", "to"},
+		"cond_operator": {"matches", "not_contains", "not_present", "present", "not_equals"},
+		"cond_pattern":  {"*@example.com", "spam", "stale", "", ""},
+		"cond_header":   {"", "", "List-Id", "", ""},
+	}
+	req := httptest.NewRequest("POST", "/rules", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.ParseForm()
+	rule, msg := parseRuleForm(req)
+	if msg != "" {
+		t.Fatal(msg)
+	}
+	want := []models.MatchCondition{
+		{Field: "from", Pattern: "*@example.com"},
+		{Field: "subject", Operator: "not_contains", Pattern: "spam"},
+		{Field: "header", Operator: "not_present", Header: "List-Id"},
+		{Field: "cc", Operator: "present"},
+	}
+	if !reflect.DeepEqual(rule.Match.Conditions, want) {
+		t.Errorf("conditions = %+v, want %+v", rule.Match.Conditions, want)
 	}
 }
 

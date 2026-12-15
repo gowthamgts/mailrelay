@@ -267,6 +267,12 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 			b, _ := json.Marshal(m)
 			return template.JS(b)
 		},
+		"conditionOperator": func(c models.MatchCondition) string {
+			if label, ok := conditionOperatorLabels[c.EffectiveOperator()]; ok {
+				return label
+			}
+			return c.Operator
+		},
 		"conditionField": func(c models.MatchCondition) string {
 			if c.Field == "header" && c.Header != "" {
 				return c.Header
@@ -680,6 +686,18 @@ var conditionFieldLabels = map[string]string{
 	"mail_from_domain": "Mail From domain",
 	"rcpt_to_domain":   "Rcpt To domain",
 	"body":             "Body",
+}
+
+// conditionOperatorLabels are the display names for rule condition operators.
+var conditionOperatorLabels = map[string]string{
+	models.OperatorMatches:     "matches",
+	models.OperatorNotMatches:  "not matches",
+	models.OperatorEquals:      "equals",
+	models.OperatorNotEquals:   "not equals",
+	models.OperatorContains:    "contains",
+	models.OperatorNotContains: "not contains",
+	models.OperatorPresent:     "is present",
+	models.OperatorNotPresent:  "is not present",
 }
 
 // statusFilter is one segment of the status filter bar on the emails page.
@@ -1149,6 +1167,7 @@ func parseRuleForm(r *http.Request) (*models.RuleRecord, string) {
 
 	// Parse condition-based matcher.
 	fields := r.Form["cond_field"]
+	operators := r.Form["cond_operator"]
 	patterns := r.Form["cond_pattern"]
 	headerKeys := r.Form["cond_header"]
 	mode := strings.TrimSpace(r.FormValue("match_mode"))
@@ -1167,10 +1186,22 @@ func parseRuleForm(r *http.Request) (*models.RuleRecord, string) {
 		if i < len(headerKeys) {
 			headerKey = strings.TrimSpace(headerKeys[i])
 		}
-		if field == "" || pattern == "" {
+		operator := ""
+		if i < len(operators) {
+			operator = strings.TrimSpace(operators[i])
+		}
+		if operator == models.OperatorMatches {
+			operator = "" // the default; keeps stored rules and exports unchanged
+		}
+		cond := models.MatchCondition{Field: field, Operator: operator, Pattern: pattern}
+		if !cond.NeedsPattern() {
+			cond.Pattern = ""
+		} else if pattern == "" {
 			continue
 		}
-		cond := models.MatchCondition{Field: field, Pattern: pattern}
+		if field == "" {
+			continue
+		}
 		if field == "header" {
 			if headerKey == "" {
 				return nil, "Header conditions require a header name."

@@ -7,8 +7,18 @@ rules:
     match:
       mode: all
       conditions:
+        # operator: matches (default), not_matches, equals, not_equals, contains,
+        # not_contains, present or not_present. matches/not_matches take a glob
+        # or /regex/, equals and contains take literal text (case-insensitive),
+        # present/not_present take no pattern.
         - field: subject
           pattern: '/(?i)invoice/'
+        - field: from
+          operator: not_contains
+          pattern: noreply
+        - field: header
+          header: List-Id
+          operator: not_present
     webhook:
       url: https://hooks.example.com/invoices
       method: POST
