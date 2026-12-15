@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/gowthamgts/mailrelay/internal/models"
@@ -260,5 +261,67 @@ func TestMatchConditionOperators(t *testing.T) {
 				t.Errorf("matchCondition(%+v) = %v, want %v", tt.cond, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestOperatorsOnEveryField runs every operator against every field, once with
+// the field set and once with it empty, so no field/operator pair goes untested.
+func TestOperatorsOnEveryField(t *testing.T) {
+	// set fills the field with value; value is what the condition sees.
+	fields := []struct {
+		field, header, value string
+		set                  func(e *models.ParsedEmail)
+	}{
+		{"from", "", "alice@example.org", func(e *models.ParsedEmail) { e.From = "alice@example.org" }},
+		{"to", "", "alice@example.org", func(e *models.ParsedEmail) { e.To = []string{"alice@example.org"} }},
+		{"cc", "", "alice@example.org", func(e *models.ParsedEmail) { e.CC = []string{"alice@example.org"} }},
+		{"mail_from", "", "alice@example.org", func(e *models.ParsedEmail) { e.EnvelopeFrom = "alice@example.org" }},
+		{"rcpt_to", "", "alice@example.org", func(e *models.ParsedEmail) { e.EnvelopeTo = []string{"alice@example.org"} }},
+		{"subject", "", "weekly report", func(e *models.ParsedEmail) { e.Subject = "weekly report" }},
+		{"from_domain", "", "example.org", func(e *models.ParsedEmail) { e.From = "alice@example.org" }},
+		{"to_domain", "", "example.org", func(e *models.ParsedEmail) { e.To = []string{"alice@example.org"} }},
+		{"mail_from_domain", "", "example.org", func(e *models.ParsedEmail) { e.EnvelopeFrom = "alice@example.org" }},
+		{"rcpt_to_domain", "", "example.org", func(e *models.ParsedEmail) { e.EnvelopeTo = []string{"alice@example.org"} }},
+		{"header", "X-Test", "weekly report", func(e *models.ParsedEmail) { e.Headers = map[string][]string{"X-Test": {"weekly report"}} }},
+		{"body", "", "weekly report", func(e *models.ParsedEmail) { e.TextBody = "weekly report" }},
+	}
+
+	for _, f := range fields {
+		glob := f.value[:3] + "*"
+		part := f.value[2 : len(f.value)-2]
+		cases := []struct {
+			op, pattern     string
+			withValue, none bool // expected result when the field is set / empty
+		}{
+			{"", f.value, true, false},
+			{"matches", f.value, true, false},
+			{"matches", glob, true, false},
+			{"matches", "zzz*", false, false},
+			{"not_matches", f.value, false, true},
+			{"not_matches", glob, false, true},
+			{"not_matches", "zzz*", true, true},
+			{"equals", strings.ToUpper(f.value), true, false},
+			{"equals", glob, false, false},
+			{"equals", part, false, false},
+			{"not_equals", f.value, false, true},
+			{"not_equals", glob, true, true},
+			{"contains", strings.ToUpper(part), true, false},
+			{"contains", "zzz", false, false},
+			{"not_contains", part, false, true},
+			{"not_contains", "zzz", true, true},
+			{"present", "", true, false},
+			{"not_present", "", false, true},
+		}
+		for _, c := range cases {
+			cond := models.MatchCondition{Field: f.field, Header: f.header, Operator: c.op, Pattern: c.pattern}
+			with := &models.ParsedEmail{}
+			f.set(with)
+			if got := matchCondition(cond, with); got != c.withValue {
+				t.Errorf("%s %s %q on %q = %v, want %v", f.field, c.op, c.pattern, f.value, got, c.withValue)
+			}
+			if got := matchCondition(cond, &models.ParsedEmail{}); got != c.none {
+				t.Errorf("%s %s %q on empty field = %v, want %v", f.field, c.op, c.pattern, got, c.none)
+			}
+		}
 	}
 }

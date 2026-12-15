@@ -1,6 +1,8 @@
 package rules
 
 import (
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -139,5 +141,57 @@ func TestDecodeRejectsMalformedFiles(t *testing.T) {
 				t.Fatal("invalid file accepted")
 			}
 		})
+	}
+}
+
+func TestExportImportKeepsOperators(t *testing.T) {
+	var conds []models.MatchCondition
+	for _, op := range append([]string{""}, models.MatchOperators...) {
+		c := models.MatchCondition{Field: "subject", Operator: op, Pattern: "weekly"}
+		if !c.NeedsPattern() {
+			c.Pattern = ""
+		}
+		conds = append(conds, c)
+	}
+	conds = append(conds, models.MatchCondition{Field: "header", Header: "List-Id", Operator: models.OperatorPresent})
+	records := []models.RuleRecord{{Name: "all-ops", Enabled: true, Match: models.MatcherConfig{Mode: "any", Conditions: conds},
+		Webhook: models.WebhookConfig{URL: "https://example.com/hook", Method: "POST"}}}
+
+	for _, format := range []string{"yaml", "json"} {
+		t.Run(format, func(t *testing.T) {
+			b, err := Export(records, format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Decode(b)
+			if err != nil {
+				t.Fatalf("Decode: %v\n%s", err, b)
+			}
+			if !reflect.DeepEqual(got[0].Match.Conditions, conds) {
+				t.Errorf("conditions = %+v, want %+v", got[0].Match.Conditions, conds)
+			}
+			// The default operator stays implicit, so old exports and new ones look alike.
+			if n := strings.Count(string(b), "operator"); n != len(models.MatchOperators)+1 {
+				t.Errorf("operator keys = %d, want %d:\n%s", n, len(models.MatchOperators)+1, b)
+			}
+		})
+	}
+}
+
+func TestExampleRulesFileIsValid(t *testing.T) {
+	b, err := os.ReadFile("../../rules.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := Decode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := map[string]bool{}
+	for _, c := range items[0].Match.Conditions {
+		ops[c.EffectiveOperator()] = true
+	}
+	if !ops[models.OperatorMatches] || !ops[models.OperatorNotContains] || !ops[models.OperatorNotPresent] {
+		t.Errorf("example no longer shows operators: %+v", items[0].Match.Conditions)
 	}
 }

@@ -688,6 +688,62 @@ func TestParseRuleFormOperators(t *testing.T) {
 	}
 }
 
+func TestRuleOperatorsOverHTTP(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	form := url.Values{
+		"name":          {"ops"},
+		"webhook_url":   {"https://example.com/hook"},
+		"cond_field":    {"subject", "to", "header"},
+		"cond_operator": {"not_contains", "equals", "present"},
+		"cond_pattern":  {"spam", "ops@example.com", "ignored"},
+		"cond_header":   {"", "", "List-Id"},
+	}
+	if rec := e.do(t, "POST", "/rules", form, false); rec.Code != http.StatusSeeOther {
+		t.Fatalf("create status = %d: %s", rec.Code, rec.Body.String())
+	}
+	list, _ := e.store.ListRules(ctx)
+	want := []models.MatchCondition{
+		{Field: "subject", Operator: "not_contains", Pattern: "spam"},
+		{Field: "to", Operator: "equals", Pattern: "ops@example.com"},
+		{Field: "header", Header: "List-Id", Operator: "present"},
+	}
+	if len(list) != 1 || !reflect.DeepEqual(list[0].Match.Conditions, want) {
+		t.Fatalf("stored = %+v", list)
+	}
+
+	// The rules list shows each operator in the condition summary.
+	body := e.do(t, "GET", "/rules", nil, false).Body.String()
+	for _, label := range []string{"not contains", "equals", "is present"} {
+		if !strings.Contains(body, ">"+label+"<") {
+			t.Errorf("rules list missing operator label %q", label)
+		}
+	}
+
+	// A rejected form re-opens with the submitted operators, not the defaults.
+	bad := url.Values{
+		"name":          {"ops"},
+		"webhook_url":   {"https://example.com/hook"},
+		"cond_field":    {"to"},
+		"cond_operator": {"not_equals"},
+		"cond_pattern":  {"ops@example.com"},
+	}
+	rec := e.do(t, "POST", "/rules", bad, false)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("duplicate create status = %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `\u0022operator\u0022:\u0022not_equals\u0022`) {
+		t.Errorf("error page lost the operator")
+	}
+
+	// Unknown operators are rejected.
+	bad.Set("name", "other")
+	bad.Set("cond_operator", "starts_with")
+	if rec := e.do(t, "POST", "/rules", bad, false); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("unknown operator status = %d", rec.Code)
+	}
+}
+
 func TestTestWebhook(t *testing.T) {
 	e := newTestEnv(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

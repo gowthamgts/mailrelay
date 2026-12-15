@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -808,5 +809,28 @@ func TestCorruptRuleMatchIsAnError(t *testing.T) {
 	}
 	if _, err := s.ListEnabledRules(ctx); err == nil {
 		t.Error("ListEnabledRules() returned no error for corrupt match config")
+	}
+}
+
+func TestRuleOperatorsPersist(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	conds := []models.MatchCondition{
+		{Field: "from", Pattern: "*@example.com"},
+		{Field: "subject", Operator: models.OperatorNotContains, Pattern: "spam"},
+		{Field: "to", Operator: models.OperatorEquals, Pattern: "ops@example.com"},
+		{Field: "header", Header: "List-Id", Operator: models.OperatorNotPresent},
+	}
+	rule := &models.RuleRecord{Name: "ops", Enabled: true, Match: models.MatcherConfig{Mode: "all", Conditions: conds},
+		Webhook: models.WebhookConfig{URL: "https://example.com/hook", Method: "POST"}}
+	if err := s.SaveRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetRule(ctx, rule.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Match.Conditions, conds) {
+		t.Errorf("conditions = %+v, want %+v", got.Match.Conditions, conds)
 	}
 }

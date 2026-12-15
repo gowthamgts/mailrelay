@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -721,4 +723,133 @@ func TestUI_PersistentQueueReplay(t *testing.T) {
 	}
 	waitForSelector(t, page, "#modal-panel >> text=queued response")
 	waitForSelector(t, page, "#modal-panel >> text=Success")
+}
+
+// TestUI_RuleConditionOperators drives the operator dropdown: the pattern box
+// hides for presence checks, the "none of" hint shows for negated operators on
+// multi-value fields, and operators survive saving and reopening the rule.
+func TestUI_RuleConditionOperators(t *testing.T) {
+	ctx := context.Background()
+	h := newUIHarness(t)
+	page := newPage(t, pwSetup(t))
+
+	must := func(err error, what string) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	visible := func(l playwright.Locator) bool {
+		t.Helper()
+		v, err := l.IsVisible()
+		must(err, "visibility")
+		return v
+	}
+	selectValue := func(l playwright.Locator, v string) {
+		t.Helper()
+		_, err := l.SelectOption(playwright.SelectOptionValues{Values: &[]string{v}})
+		must(err, "select "+v)
+	}
+
+	_, err := page.Goto(h.url("/rules"))
+	must(err, "goto rules")
+	must(page.Locator("button[onclick='openFormModal()']").First().Click(), "open form")
+	waitForSelector(t, page, "#form-modal:not(.hidden)")
+	addBtn := page.Locator("button[onclick='addCondition()']")
+
+	// Row 1: To + negated operator shows the hint; presence hides pattern and hint.
+	must(addBtn.Click(), "add condition")
+	row := page.Locator(".condition-row").Nth(0)
+	pattern := row.Locator("input[name=cond_pattern]")
+	nudge := row.Locator(".cond-nudge")
+	selectValue(row.Locator("select[name=cond_field]"), "to")
+	if visible(nudge) {
+		t.Error("hint shown for the default operator")
+	}
+	selectValue(row.Locator("select[name=cond_operator]"), "not_equals")
+	if !visible(nudge) {
+		t.Fatal("hint hidden for To not equals")
+	}
+	text, err := nudge.TextContent()
+	must(err, "hint text")
+	if !strings.Contains(text, "none of the To addresses") {
+		t.Errorf("hint = %q", text)
+	}
+	if ph, _ := pattern.GetAttribute("placeholder"); ph != "support@example.com" {
+		t.Errorf("equals placeholder = %q, want a literal address", ph)
+	}
+	selectValue(row.Locator("select[name=cond_operator]"), "present")
+	if visible(pattern) || visible(nudge) {
+		t.Error("pattern or hint visible for is present")
+	}
+	selectValue(row.Locator("select[name=cond_operator]"), "not_contains")
+	must(pattern.Fill("spam@"), "fill pattern")
+
+	// Single-value fields never show the hint.
+	selectValue(row.Locator("select[name=cond_field]"), "subject")
+	if visible(nudge) {
+		t.Error("hint shown for Subject")
+	}
+	selectValue(row.Locator("select[name=cond_field]"), "cc")
+	if !visible(nudge) {
+		t.Error("hint hidden for CC not contains")
+	}
+
+	// Row 2: header names appear in the hint.
+	must(addBtn.Click(), "add condition")
+	row2 := page.Locator(".condition-row").Nth(1)
+	selectValue(row2.Locator("select[name=cond_field]"), "header")
+	must(row2.Locator(".cond-header-input").Fill("Precedence"), "fill header")
+	selectValue(row2.Locator("select[name=cond_operator]"), "not_matches")
+	must(row2.Locator("input[name=cond_pattern]").Fill("bulk"), "fill pattern")
+	text, _ = row2.Locator(".cond-nudge").TextContent()
+	if !strings.Contains(text, "none of the Precedence values") {
+		t.Errorf("header hint = %q", text)
+	}
+
+	// Row 3: presence check with no pattern.
+	must(addBtn.Click(), "add condition")
+	row3 := page.Locator(".condition-row").Nth(2)
+	selectValue(row3.Locator("select[name=cond_field]"), "header")
+	must(row3.Locator(".cond-header-input").Fill("List-Id"), "fill header")
+	selectValue(row3.Locator("select[name=cond_operator]"), "not_present")
+
+	must(page.Locator("#name").Fill("operators"), "fill name")
+	must(page.Locator("#webhook_url").Fill("https://example.com/webhook"), "fill url")
+	must(page.Locator("#form-submit-btn").Click(), "submit")
+	card := page.Locator("[data-rule-name='operators']")
+	must(card.WaitFor(playwright.LocatorWaitForOptions{Timeout: playwright.Float(5000)}), "rule card")
+
+	list, err := h.store.ListRules(ctx)
+	must(err, "list rules")
+	want := []models.MatchCondition{
+		{Field: "cc", Operator: "not_contains", Pattern: "spam@"},
+		{Field: "header", Header: "Precedence", Operator: "not_matches", Pattern: "bulk"},
+		{Field: "header", Header: "List-Id", Operator: "not_present"},
+	}
+	if len(list) != 1 || !reflect.DeepEqual(list[0].Match.Conditions, want) {
+		t.Fatalf("stored rules = %+v", list)
+	}
+	cardText, _ := card.TextContent()
+	for _, s := range []string{"not contains", "not matches", "is not present"} {
+		if !strings.Contains(cardText, s) {
+			t.Errorf("rule card missing %q: %q", s, cardText)
+		}
+	}
+
+	// Reopening the rule restores every operator, the hidden pattern and the hint.
+	must(card.Locator("button[aria-label='Edit rule']").Click(), "edit rule")
+	waitForSelector(t, page, "#form-modal:not(.hidden)")
+	for i, w := range want {
+		r := page.Locator(".condition-row").Nth(i)
+		if v, _ := r.Locator("select[name=cond_operator]").InputValue(); v != w.Operator {
+			t.Errorf("row %d operator = %q, want %q", i, v, w.Operator)
+		}
+	}
+	if !visible(page.Locator(".condition-row").Nth(0).Locator(".cond-nudge")) {
+		t.Error("hint missing after reopening")
+	}
+	if visible(page.Locator(".condition-row").Nth(2).Locator("input[name=cond_pattern]")) {
+		t.Error("pattern visible for is not present after reopening")
+	}
 }
