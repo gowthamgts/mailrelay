@@ -58,6 +58,18 @@ Then:
 
 Clean up with `docker compose -f docker-compose.quickstart.yaml down -v`.
 
+### Set up with an AI agent
+
+The [`mailrelay-onboarding`](skills/mailrelay-onboarding/SKILL.md) skill teaches coding agents such as Claude Code, Codex and Cursor to install mailrelay, write your rules and check that mail is delivered. Install it with the [skills CLI](https://github.com/vercel-labs/skills) (needs Node.js):
+
+```bash
+npx skills add gowthamgts/mailrelay
+```
+
+Then ask your agent something like "set up mailrelay and send my bank alerts to Discord". You can also copy the `skills/mailrelay-onboarding` folder into your agent's skills directory (`~/.claude/skills/` for Claude Code).
+
+Once mailrelay is running, agents can also search emails and manage rules through its [MCP server](#ai-agents-mcp).
+
 ## Deploy
 
 **Docker.** For a real server, start from [`docker-compose.example.yaml`](docker-compose.example.yaml), or:
@@ -74,7 +86,7 @@ Add `-e MAILRELAY_WEBHOOK__ALLOW_PRIVATE_NETWORKS=true` if your webhooks point a
 
 **Binary.** Download a release from the [releases page](https://github.com/gowthamgts/mailrelay/releases), or build it with `go build ./cmd/mailrelay`. Then run `./mailrelay -config config.yaml`. The database is created as `mailrelay.db` in the working directory unless you set `webui.db_path`.
 
-The [self-hosting guide](docs/self-hosting.md) walks through DNS, port 25, systemd, backups and upgrades. See also [reverse proxy and login](docs/reverse-proxy.md), [webhook recipes](docs/webhooks.md) and [troubleshooting](docs/troubleshooting.md).
+The [self-hosting guide](docs/self-hosting.md) walks through DNS, port 25, systemd, backups and upgrades. See also [reverse proxy and login](docs/reverse-proxy.md), [webhook recipes](docs/webhooks.md), [connecting AI agents](docs/mcp.md) and [troubleshooting](docs/troubleshooting.md).
 
 > [!IMPORTANT]
 > The web UI has no login unless you configure `http.auth` (OIDC). Keep port 2623 on localhost, or put it behind a reverse proxy that handles auth. Also set `smtp.allowed_recipients` so only your addresses are accepted.
@@ -196,6 +208,8 @@ Settings are layered: built-in defaults, then an optional config file (YAML, JSO
 | `retry.max_retries` / `retry.timeout` | `3` / `30s` |
 | `webhook.workers` / `webhook.shutdown_timeout` | `4` / `30s` |
 | `webhook.allow_private_networks` | `false` (blocks localhost, LAN, Docker, Tailscale and metadata addresses) |
+| `mcp.enabled` | `false` (serves `/mcp` for AI agents; needs a token) |
+| `mcp.read_token` / `mcp.write_token` | empty (bearer tokens of at least 32 characters) |
 
 Retry, auth mode, log level and retention can also be changed at runtime on the **Settings** page.
 
@@ -205,11 +219,28 @@ Retry, auth mode, log level and retention can also be changed at runtime on the 
 
 **Forwarded mail.** When a provider such as Gmail or Fastmail forwards to mailrelay, the envelope addresses differ from the headers. The UI shows the original header From/To and lists the envelope separately, and rules can match either one. ARC is verified so the original SPF/DKIM results survive forwarding.
 
+## AI agents (MCP)
+
+mailrelay includes a [Model Context Protocol](https://modelcontextprotocol.io) server. Agents can search emails, find out why one wasn't delivered, test and edit rules, and replay emails. It's off by default, and access is by bearer token: a read token can only look, a write token can also change rules and replay.
+
+```bash
+export MAILRELAY_MCP__ENABLED=true
+export MAILRELAY_MCP__READ_TOKEN="$(openssl rand -hex 32)"
+mailrelay -config config.yaml
+```
+
+```bash
+claude mcp add --transport http mailrelay http://localhost:2623/mcp --header "Authorization: Bearer <token>"
+```
+
+Webhook credentials are hidden from agents. Emails come from strangers and can contain text meant to trick an agent, so keep confirmation prompts on when using the write token. See [Connect AI agents](docs/mcp.md) for the tools, remote access and security notes.
+
 ## Operations
 
 | Endpoint | |
 | --- | --- |
 | `/healthz` | Liveness probe, returns `ok` |
+| `/mcp` | MCP server for AI agents, when `mcp.enabled` is on. Needs a bearer token; the web UI login doesn't apply to it. |
 | `/metrics` | Prometheus metrics (`mailrelay_*`). Public even with login on, unless `http.protect_metrics: true`. See [docs/prometheus.md](docs/prometheus.md) and the [Grafana dashboard](docs/grafana-dashboard.json). |
 
 `mailrelay -version` prints the build version.
