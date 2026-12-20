@@ -60,13 +60,13 @@ Clean up with `docker compose -f docker-compose.quickstart.yaml down -v`.
 
 ### Set up with an AI agent
 
-The [`mailrelay-onboarding`](skills/mailrelay-onboarding/SKILL.md) skill teaches coding agents such as Claude Code, Codex and Cursor to install mailrelay, write your rules and check that mail is delivered. Install it with the [skills CLI](https://github.com/vercel-labs/skills) (needs Node.js):
+The [`mailrelay-setup`](skills/mailrelay-setup/SKILL.md) skill teaches coding agents such as Claude Code, Codex and Cursor to install mailrelay, write your rules and check that mail is delivered. Install it with the [skills CLI](https://github.com/vercel-labs/skills) (needs Node.js):
 
 ```bash
 npx skills add gowthamgts/mailrelay
 ```
 
-Then ask your agent something like "set up mailrelay and send my bank alerts to Discord". You can also copy the `skills/mailrelay-onboarding` folder into your agent's skills directory (`~/.claude/skills/` for Claude Code).
+Then ask your agent something like "set up mailrelay and send my bank alerts to Discord". You can also copy the `skills/mailrelay-setup` folder into your agent's skills directory (`~/.claude/skills/` for Claude Code).
 
 Once mailrelay is running, agents can also search emails and manage rules through its [MCP server](#ai-agents-mcp).
 

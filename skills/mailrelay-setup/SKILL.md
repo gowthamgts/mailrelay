@@ -1,9 +1,9 @@
 ---
-name: mailrelay-onboarding
+name: mailrelay-setup
 description: Set up mailrelay, the self-hosted SMTP server that turns incoming email into webhooks, from first try to real mail being delivered. Covers the local Docker trial, deploying on a server, DNS and forwarding, writing rules and payload templates, checking delivery, and letting agents manage mailrelay over MCP. Use whenever the user wants to install, try, deploy, configure or get started with mailrelay, add a mailrelay rule or webhook, or send email to Slack, Discord, ntfy, Home Assistant, n8n or their own API through mailrelay, or connect an AI agent to mailrelay's MCP server, and when a new mailrelay setup isn't receiving or delivering mail.
 ---
 
-# mailrelay onboarding
+# mailrelay setup
 
 Take the user from nothing to an email arriving at their webhook. Run the steps yourself where you can, and check each stage before starting the next: when mail goes missing at the end, an unchecked stage makes it hard to tell whether DNS, SMTP, the rule or the webhook is at fault.
 

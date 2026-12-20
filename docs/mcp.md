@@ -62,7 +62,7 @@ MAILRELAY_MCP_TOKEN=... scripts/test-mcp.sh http://localhost:2623/mcp
 
 \* needs the write token. Rule changes take effect immediately.
 
-The [`mailrelay-onboarding`](../skills/mailrelay-onboarding/SKILL.md) skill teaches agents to set this up and use the tools well.
+The [`mailrelay-setup`](../skills/mailrelay-setup/SKILL.md) skill teaches agents to set this up and use the tools well.
 
 Ask things like "why was yesterday's invoice from Acme dropped?" or "send emails with 'disk full' in the subject to my ntfy topic, and test it on the last one first".
 
