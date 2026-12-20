@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -1176,5 +1177,86 @@ func TestEditingPendingRule(t *testing.T) {
 				t.Errorf("rule = %+v", got)
 			}
 		})
+	}
+}
+
+func (e *testEnv) exec(t *testing.T, query string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", e.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(query); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRuleApprovalFailures(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	rule := &models.RuleRecord{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{URL: "https://example.com/", Method: "POST"}}
+	if err := e.store.SaveRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	approve := func() int {
+		return e.do(t, "POST", "/rules/"+rule.ID+"/approve", url.Values{"updated_at": {ruleVersion(rule.UpdatedAt)}}, false).Code
+	}
+
+	e.exec(t, `CREATE TRIGGER no_update BEFORE UPDATE ON rules BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	if code := approve(); code != http.StatusInternalServerError {
+		t.Errorf("failed save = %d", code)
+	}
+	if got, err := e.store.GetRule(ctx, rule.ID); err != nil || got.Enabled || !got.PendingApproval {
+		t.Errorf("rule = %+v, %v", got, err)
+	}
+	e.exec(t, `DROP TRIGGER no_update`)
+
+	// The second click on a page that is still open finds nothing left to do.
+	for _, step := range []string{"approve", "again"} {
+		if code := approve(); code != http.StatusSeeOther {
+			t.Errorf("%s = %d", step, code)
+		}
+	}
+	if got, err := e.store.GetRule(ctx, rule.ID); err != nil || !got.Enabled || got.PendingApproval {
+		t.Errorf("rule = %+v, %v", got, err)
+	}
+}
+
+func TestReplayErrors(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	if err := e.store.SaveEmail(ctx, &models.EmailRecord{ID: "unparsed", Status: models.EmailStatusRejected}); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(t, `UPDATE emails SET parsed_email = '{'`)
+	for _, id := range []string{"unparsed", "missing"} {
+		if _, err := e.h.Replay(ctx, id); !errors.Is(err, ErrEmailNotFound) {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+	e.exec(t, `DROP TABLE emails`)
+	if _, err := e.h.Replay(ctx, "unparsed"); err == nil || errors.Is(err, ErrEmailNotFound) {
+		t.Errorf("database failure reported as %v", err)
+	}
+}
+
+func TestImportPreviewShowsPendingApproval(t *testing.T) {
+	e := newTestEnv(t)
+	rule := e.saveRule(t, "a", "https://example.com/")
+	rule.Enabled = false
+	if err := e.store.UpdateRule(context.Background(), rule); err != nil {
+		t.Fatal(err)
+	}
+	restored := *rule
+	restored.PendingApproval = true
+	data, err := rules.Export([]models.RuleRecord{restored}, "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	e.mux.ServeHTTP(rec, httptest.NewRequest("POST", "/rules/import?mode=merge", strings.NewReader(string(data))))
+	if body := rec.Body.String(); !strings.Contains(body, `"action":"updated","fields":["needs approval"]`) {
+		t.Errorf("preview = %s", body)
 	}
 }

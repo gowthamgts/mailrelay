@@ -209,3 +209,35 @@ func TestApproveRule(t *testing.T) {
 		t.Errorf("rule = %+v, %v", got, err)
 	}
 }
+
+func TestApproveRuleFailures(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	rule := &models.RuleRecord{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{URL: "https://example.com/", Method: "POST"}}
+	if err := s.SaveRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	mustFail := func(step string) {
+		t.Helper()
+		if ok, err := s.ApproveRule(ctx, rule.ID, rule.UpdatedAt); ok || err == nil {
+			t.Errorf("%s: approved = %v, err = %v", step, ok, err)
+		}
+	}
+	if _, err := s.db.Exec(`CREATE TRIGGER no_update BEFORE UPDATE ON rules BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	mustFail("update refused")
+	if got, err := s.GetRule(ctx, rule.ID); err != nil || got.Enabled || !got.PendingApproval {
+		t.Errorf("rule = %+v, %v", got, err)
+	}
+	if _, err := s.db.Exec(`DROP TABLE rules`); err != nil {
+		t.Fatal(err)
+	}
+	mustFail("no table")
+	s.Close()
+	mustFail("closed")
+}
