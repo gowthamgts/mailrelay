@@ -20,6 +20,7 @@ import (
 	"github.com/gowthamgts/mailrelay/internal/config"
 	"github.com/gowthamgts/mailrelay/internal/httpauth"
 	"github.com/gowthamgts/mailrelay/internal/httpcsrf"
+	"github.com/gowthamgts/mailrelay/internal/mcpserver"
 	"github.com/gowthamgts/mailrelay/internal/models"
 	"github.com/gowthamgts/mailrelay/internal/rules"
 	smtpserver "github.com/gowthamgts/mailrelay/internal/smtp"
@@ -238,6 +239,14 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 
 	// CSRF protection for state-changing requests to the web UI and APIs.
 	rootHandler = csrfMiddleware(rootHandler)
+
+	// Agents authenticate to /mcp with a bearer token, so it sits outside the
+	// browser login and CSRF checks and never looks at cookies.
+	if cfg.MCP.Enabled && uiHandler != nil {
+		rootHandler = routeMCP(withSecurityHeaders(mcpserver.NewHandler(cfg.MCP, version, store, uiHandler)), rootHandler)
+		slog.Info("MCP server enabled", "url", fmt.Sprintf("http://%s%s", cfg.HTTP.Addr, mcpserver.Path),
+			"read_token", cfg.MCP.ReadToken != "", "write_token", cfg.MCP.WriteToken != "")
+	}
 
 	httpSrv := &http.Server{
 		Addr:    cfg.HTTP.Addr,
@@ -474,6 +483,17 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 		// while still constraining script/style origins.
 		w.Header().Set("Content-Security-Policy",
 			"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// routeMCP sends requests for exactly the MCP path to mcp and the rest to next.
+func routeMCP(mcp, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == mcpserver.Path {
+			mcp.ServeHTTP(w, r)
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
 }

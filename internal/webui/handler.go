@@ -3,9 +3,11 @@ package webui
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"log/slog"
@@ -448,34 +450,55 @@ func (h *Handler) handleReplay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	email, err := h.store.GetEmail(r.Context(), id)
-	if err != nil || email.ParsedEmail == nil {
-		slog.Error("failed to get email for replay", "id", id, "error", err)
-		http.Error(w, "Not Found", http.StatusNotFound)
-		return
-	}
-
-	h.reparseRawEmail(r.Context(), id, email)
-
-	matched := h.engine.Match(email.ParsedEmail)
-	if len(matched) == 0 {
-		if err := h.store.UpdateEmailStatus(r.Context(), id, models.EmailStatusDropped); err != nil {
-			slog.Error("failed to update email status", "id", id, "error", err)
+	if _, err := h.Replay(r.Context(), id); err != nil {
+		slog.Error("failed to replay email", "id", id, "error", err)
+		if errors.Is(err, ErrEmailNotFound) {
+			http.Error(w, "Not Found", http.StatusNotFound)
+			return
 		}
-		w.Header().Set("HX-Trigger", "refreshList")
-		h.handleDetail(w, r)
-		return
-	}
-
-	if err := h.dispatcher.Enqueue(r.Context(), h.store, id, email.ParsedEmail, matched); err != nil {
-		slog.Error("failed to enqueue replay", "id", id, "error", err)
 		http.Error(w, "Failed to enqueue replay", http.StatusInternalServerError)
 		return
 	}
 
-	h.Events.Notify()
 	w.Header().Set("HX-Trigger", "refreshList")
 	h.handleDetail(w, r)
+}
+
+// ErrEmailNotFound is returned by Replay when the email doesn't exist or has
+// no stored content to replay.
+var ErrEmailNotFound = errors.New("email not found")
+
+// Replay runs a stored email through the current rules again, queueing a
+// delivery for each match, and returns the names of the matching rules.
+func (h *Handler) Replay(ctx context.Context, id string) ([]string, error) {
+	email, err := h.store.GetEmail(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrEmailNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if email.ParsedEmail == nil {
+		return nil, ErrEmailNotFound
+	}
+
+	h.reparseRawEmail(ctx, id, email)
+
+	matched := h.engine.Match(email.ParsedEmail)
+	if len(matched) == 0 {
+		if err := h.store.UpdateEmailStatus(ctx, id, models.EmailStatusDropped); err != nil {
+			slog.Error("failed to update email status", "id", id, "error", err)
+		}
+	} else if err := h.dispatcher.Enqueue(ctx, h.store, id, email.ParsedEmail, matched); err != nil {
+		return nil, fmt.Errorf("enqueueing replay: %w", err)
+	}
+
+	h.Events.Notify()
+	names := make([]string, len(matched))
+	for i, rule := range matched {
+		names[i] = rule.Name
+	}
+	return names, nil
 }
 
 func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {

@@ -369,6 +369,11 @@ func jsonDefault(def any, v rawJSON) (rawJSON, error) {
 	return json.Marshal(def)
 }
 
+// RenderPayload returns the request body a rule's webhook would receive for email.
+func RenderPayload(email *models.ParsedEmail, wh models.WebhookConfig) ([]byte, error) {
+	return buildPayload(email, wh)
+}
+
 func buildPayload(email *models.ParsedEmail, wh models.WebhookConfig) ([]byte, error) {
 	if wh.PayloadTemplate != "" {
 		data, err := emailTemplateData(email)

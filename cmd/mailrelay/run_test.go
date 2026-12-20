@@ -291,6 +291,7 @@ func TestRun_AuthEnabled(t *testing.T) {
 	for _, protectMetrics := range []bool{false, true} {
 		t.Run(fmt.Sprintf("protect_metrics=%v", protectMetrics), func(t *testing.T) {
 			dir := t.TempDir()
+			mcpToken := strings.Repeat("t", 40)
 			smtpAddr, httpAddr := freePort(t), freePort(t)
 			baseURL, _ := startRun(t, httpAddr, fmt.Sprintf(`
 smtp:
@@ -308,7 +309,10 @@ http:
 webui:
   enabled: true
   db_path: %q
-`, smtpAddr, httpAddr, protectMetrics, filepath.Join(dir, "db.sqlite")))
+mcp:
+  enabled: true
+  read_token: %q
+`, smtpAddr, httpAddr, protectMetrics, filepath.Join(dir, "db.sqlite"), mcpToken))
 
 			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 			status := func(path string) int {
@@ -350,6 +354,43 @@ webui:
 			}
 			if got := status("/metrics"); got != wantMetrics {
 				t.Errorf("/metrics = %d, want %d", got, wantMetrics)
+			}
+			// Agents can't log in: /mcp takes its token instead, which opens nothing else.
+			for _, tc := range []struct {
+				path, token string
+				want        int
+			}{
+				{"/mcp", mcpToken, http.StatusOK},
+				{"/mcp", "", http.StatusUnauthorized},
+				{"/rules/export", mcpToken, http.StatusForbidden}, // no CSRF token
+			} {
+				req, err := http.NewRequest(http.MethodPost, baseURL+tc.path, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Accept", "application/json, text/event-stream")
+				if tc.token != "" {
+					req.Header.Set("Authorization", "Bearer "+tc.token)
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != tc.want {
+					t.Errorf("POST %s = %d, want %d", tc.path, resp.StatusCode, tc.want)
+				}
+			}
+			req, _ = http.NewRequest(http.MethodGet, baseURL+"/rules/export", nil)
+			req.Header.Set("Authorization", "Bearer "+mcpToken)
+			resp, err = client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusFound {
+				t.Errorf("rules export with the MCP token = %d, want login redirect", resp.StatusCode)
 			}
 			if got := status("/auth/logout"); got != http.StatusSeeOther {
 				t.Errorf("/auth/logout = %d", got)

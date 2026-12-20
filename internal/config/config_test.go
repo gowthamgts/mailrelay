@@ -1,8 +1,10 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -292,4 +294,49 @@ func TestQueueConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoad_MCP(t *testing.T) {
+	long, other := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	for name, tc := range map[string]struct{ yaml, wantErr string }{
+		"disabled":          {"mcp: {enabled: false}", ""},
+		"read only":         {"mcp: {enabled: true, read_token: " + long + "}", ""},
+		"both":              {"mcp: {enabled: true, read_token: " + long + ", write_token: " + other + "}", ""},
+		"no token":          {"mcp: {enabled: true}", "requires mcp.read_token or mcp.write_token"},
+		"short":             {"mcp: {enabled: true, write_token: secret}", "at least 32"},
+		"spaces":            {"mcp: {enabled: true, read_token: '" + long + " x'}", "without spaces"},
+		"same":              {"mcp: {enabled: true, read_token: " + long + ", write_token: " + long + "}", "must be different"},
+		"without the webui": {"webui: {enabled: false}\nmcp: {enabled: true, read_token: " + long + "}", "requires webui.enabled"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Saved settings are stored as JSON and must not include the tokens.
+			data, _ := json.Marshal(cfg)
+			if strings.Contains(string(data), long) {
+				t.Error("token in JSON")
+			}
+		})
+	}
+
+	t.Run("env", func(t *testing.T) {
+		t.Setenv("MAILRELAY_MCP__ENABLED", "true")
+		t.Setenv("MAILRELAY_MCP__WRITE_TOKEN", other)
+		cfg, err := Load("missing.yaml")
+		if err != nil || !cfg.MCP.Enabled || cfg.MCP.WriteToken != other {
+			t.Errorf("cfg = %+v, err = %v", cfg, err)
+		}
+	})
 }

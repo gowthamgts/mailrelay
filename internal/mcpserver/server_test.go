@@ -1,0 +1,519 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/gowthamgts/mailrelay/internal/models"
+	"github.com/gowthamgts/mailrelay/internal/storage"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	readToken  = "read-token-0123456789-0123456789-abc"
+	writeToken = "write-token-0123456789-0123456789-ab"
+)
+
+type fakeBackend struct {
+	loads   int
+	replays []string
+}
+
+func (b *fakeBackend) LoadRules(context.Context) error { b.loads++; return nil }
+func (b *fakeBackend) Replay(_ context.Context, id string) ([]string, error) {
+	b.replays = append(b.replays, id)
+	return []string{"invoices"}, nil
+}
+
+type harness struct {
+	t       *testing.T
+	url     string
+	store   *storage.Store
+	backend *fakeBackend
+}
+
+func newHarness(t *testing.T, cfg models.MCPConfig) *harness {
+	t.Helper()
+	store, err := storage.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	backend := &fakeBackend{}
+	srv := httptest.NewServer(NewHandler(cfg, "test", store, backend))
+	t.Cleanup(srv.Close)
+	return &harness{t, srv.URL, store, backend}
+}
+
+func bothTokens() models.MCPConfig {
+	return models.MCPConfig{Enabled: true, ReadToken: readToken, WriteToken: writeToken}
+}
+
+type bearer string
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+string(b))
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func (h *harness) connect(token string) *mcp.ClientSession {
+	h.t.Helper()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	session, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{
+		Endpoint: h.url, HTTPClient: &http.Client{Transport: bearer(token)}, DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		h.t.Fatalf("connect: %v", err)
+	}
+	h.t.Cleanup(func() { session.Close() })
+	return session
+}
+
+// call runs a tool, decodes its result into out, and returns the raw text.
+func (h *harness) call(session *mcp.ClientSession, tool string, args map[string]any, out any) string {
+	h.t.Helper()
+	text, isErr := h.try(session, tool, args)
+	if isErr {
+		h.t.Fatalf("%s failed: %s", tool, text)
+	}
+	if out != nil {
+		if err := json.Unmarshal([]byte(text), out); err != nil {
+			h.t.Fatalf("%s result: %v\n%s", tool, err, text)
+		}
+	}
+	return text
+}
+
+func (h *harness) try(session *mcp.ClientSession, tool string, args map[string]any) (string, bool) {
+	h.t.Helper()
+	if args == nil {
+		args = map[string]any{}
+	}
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		return err.Error(), true
+	}
+	var sb strings.Builder
+	for _, c := range res.Content {
+		if text, ok := c.(*mcp.TextContent); ok {
+			sb.WriteString(text.Text)
+		}
+	}
+	return sb.String(), res.IsError
+}
+
+func (h *harness) saveRule(r models.RuleRecord) models.RuleRecord {
+	h.t.Helper()
+	if err := h.store.SaveRule(context.Background(), &r); err != nil {
+		h.t.Fatal(err)
+	}
+	return r
+}
+
+func (h *harness) rule(id string) *models.RuleRecord {
+	h.t.Helper()
+	r, err := h.store.GetRule(context.Background(), id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return r
+}
+
+func (h *harness) saveEmail(id string, parsed *models.ParsedEmail) {
+	h.t.Helper()
+	if err := h.store.SaveEmail(context.Background(), &models.EmailRecord{
+		ID: id, EnvelopeFrom: parsed.EnvelopeFrom, EnvelopeTo: parsed.EnvelopeTo,
+		HeaderFrom: parsed.From, HeaderTo: parsed.To, Subject: parsed.Subject,
+		Status: models.EmailStatusDropped, ParsedEmail: parsed,
+	}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func invoiceEmail() *models.ParsedEmail {
+	return &models.ParsedEmail{
+		From: "billing@shop.example", To: []string{"me@example.com"}, Subject: "Invoice 12/2026",
+		TextBody: "Amount due: 10", EnvelopeFrom: "fwd@gmail.com", EnvelopeTo: []string{"in@alerts.example.com"},
+		Attachments: []models.Attachment{{Filename: "a.pdf", ContentType: "application/pdf", Content: "aGVsbG8="}},
+	}
+}
+
+func secretRule() models.RuleRecord {
+	timeout := 5
+	return models.RuleRecord{
+		Name: "invoices", Enabled: true,
+		Match: models.MatcherConfig{Mode: "all", Conditions: []models.MatchCondition{{Field: "subject", Operator: "contains", Pattern: "invoice"}}},
+		Webhook: models.WebhookConfig{
+			URL: "https://hooks.example.com/T000/path-secret", Method: "POST", SigningSecret: "signing-secret-value",
+			Headers: map[string]string{"Authorization": "Bearer header-secret", "Content-Type": "application/json"},
+			Timeout: &timeout,
+		},
+	}
+}
+
+func TestAuth(t *testing.T) {
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+	request := func(h *harness, set func(*http.Request)) int {
+		t.Helper()
+		req, _ := http.NewRequest("POST", h.url, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		set(req)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized && !strings.HasPrefix(resp.Header.Get("WWW-Authenticate"), "Bearer") {
+			t.Error("401 without a Bearer challenge")
+		}
+		return resp.StatusCode
+	}
+	authorization := func(v string) func(*http.Request) {
+		return func(r *http.Request) { r.Header.Set("Authorization", v) }
+	}
+
+	h := newHarness(t, bothTokens())
+	for name, tc := range map[string]struct {
+		set  func(*http.Request)
+		want int
+	}{
+		"none":             {func(*http.Request) {}, 401},
+		"wrong":            {authorization("Bearer nope"), 401},
+		"empty":            {authorization("Bearer "), 401},
+		"prefix":           {authorization("Bearer " + readToken[:20]), 401},
+		"basic":            {authorization("Basic " + readToken), 401},
+		"query":            {func(r *http.Request) { r.URL.RawQuery = "token=" + readToken }, 401},
+		"session cookie":   {func(r *http.Request) { r.AddCookie(&http.Cookie{Name: "mailrelay_session", Value: readToken}) }, 401},
+		"read":             {authorization("Bearer " + readToken), 200},
+		"lowercase scheme": {authorization("bearer " + writeToken), 200},
+		"proxied host": {func(r *http.Request) {
+			authorization("Bearer " + readToken)(r)
+			r.Host = "mail.example.com"
+		}, 200},
+		"other origin": {func(r *http.Request) {
+			authorization("Bearer " + readToken)(r)
+			r.Header.Set("Origin", "https://evil.example")
+		}, 403},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := request(h, tc.set); got != tc.want {
+				t.Errorf("status = %d, want %d", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("unset token never matches", func(t *testing.T) {
+		h := newHarness(t, models.MCPConfig{Enabled: true, ReadToken: readToken})
+		if got := request(h, authorization("Bearer ")); got != 401 {
+			t.Errorf("empty token: %d", got)
+		}
+		if got := request(h, authorization("Bearer "+writeToken)); got != 401 {
+			t.Errorf("unconfigured write token: %d", got)
+		}
+	})
+}
+
+func TestToolsPerToken(t *testing.T) {
+	h := newHarness(t, bothTokens())
+	writeTools := []string{"create_rule", "delete_rule", "replay_email", "update_rule"}
+	list := func(token string) (names []string) {
+		res, err := h.connect(token).ListTools(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range res.Tools {
+			names = append(names, tool.Name)
+			if tool.Annotations.ReadOnlyHint == slices.Contains(writeTools, tool.Name) {
+				t.Errorf("%s has the wrong read-only hint", tool.Name)
+			}
+		}
+		slices.Sort(names)
+		return names
+	}
+	read := []string{"get_email", "get_stats", "list_rules", "search_emails", "test_rule"}
+	if got := list(readToken); !slices.Equal(got, read) {
+		t.Errorf("read tools = %v", got)
+	}
+	all := append(slices.Clone(read), writeTools...)
+	slices.Sort(all)
+	if got := list(writeToken); !slices.Equal(got, all) {
+		t.Errorf("write tools = %v", got)
+	}
+
+	// Calling by name must not get around the list.
+	h.saveRule(secretRule())
+	if text, isErr := h.try(h.connect(readToken), "delete_rule", map[string]any{"rule": "invoices"}); !isErr {
+		t.Errorf("read token deleted a rule: %s", text)
+	}
+	if rules, _ := h.store.ListRules(context.Background()); len(rules) != 1 {
+		t.Error("rule is gone")
+	}
+}
+
+func TestCredentialsAreHidden(t *testing.T) {
+	h := newHarness(t, bothTokens())
+	ctx := context.Background()
+	h.saveRule(secretRule())
+	h.saveEmail("e1", invoiceEmail())
+	if err := h.store.SaveDelivery(ctx, &models.DeliveryRecord{
+		EmailID: "e1", RuleName: "invoices", Status: "failed",
+		ErrorMessage: `Post "https://hooks.example.com/T000/path-secret": connection refused`,
+		ResponseBody: `{"path":"/T000/path-secret","auth":"Bearer header-secret","token":"header-secret","ok":"kept"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	session := h.connect(writeToken)
+	texts := map[string]string{
+		"list_rules":  h.call(session, "list_rules", nil, nil),
+		"get_email":   h.call(session, "get_email", map[string]any{"id": "e1"}, nil),
+		"test_rule":   h.call(session, "test_rule", map[string]any{"email_id": "e1", "rule": "invoices"}, nil),
+		"update_rule": h.call(session, "update_rule", map[string]any{"rule": "invoices", "enabled": false}, nil),
+	}
+	for tool, text := range texts {
+		for _, secret := range []string{"path-secret", "header-secret", "signing-secret"} {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s leaks %s: %s", tool, secret, text)
+			}
+		}
+	}
+	if !strings.Contains(texts["get_email"], "connection refused") || !strings.Contains(texts["get_email"], "kept") {
+		t.Errorf("delivery details missing: %s", texts["get_email"])
+	}
+	if !strings.Contains(texts["list_rules"], "https://hooks.example.com/[hidden]") || !strings.Contains(texts["list_rules"], "Authorization") {
+		t.Errorf("rule details missing: %s", texts["list_rules"])
+	}
+}
+
+func TestReadEmails(t *testing.T) {
+	h := newHarness(t, bothTokens())
+	h.saveEmail("e1", invoiceEmail())
+	html := invoiceEmail()
+	html.Subject, html.TextBody, html.HTMLBody = "Newsletter", "", "<p>"+strings.Repeat("é", 50)+"</p>"
+	h.saveEmail("e2", html)
+	session := h.connect(readToken)
+
+	var found searchEmailsOutput
+	h.call(session, "search_emails", map[string]any{"query": "invoice", "status": "dropped"}, &found)
+	if found.Total != 1 || found.Emails[0].ID != "e1" || found.Emails[0].From != "billing@shop.example" {
+		t.Errorf("search = %+v", found)
+	}
+	h.call(session, "search_emails", map[string]any{"limit": 1}, &found)
+	if found.Total != 2 || len(found.Emails) != 1 {
+		t.Errorf("limited search = %+v", found)
+	}
+	for _, args := range []map[string]any{{"status": "lost"}, {"limit": 1000}, {"offset": -1}} {
+		if text, isErr := h.try(session, "search_emails", args); !isErr {
+			t.Errorf("%v accepted: %s", args, text)
+		}
+	}
+
+	var email getEmailOutput
+	text := h.call(session, "get_email", map[string]any{"id": "e1"}, &email)
+	if email.Body != "Amount due: 10" || email.MailFrom != "fwd@gmail.com" || email.Attachments[0].Bytes != 5 {
+		t.Errorf("email = %+v", email)
+	}
+	if strings.Contains(text, "aGVsbG8=") {
+		t.Error("attachment contents returned")
+	}
+	h.call(session, "get_email", map[string]any{"id": "e2", "max_body_chars": 10}, &email)
+	if email.BodyFormat != "html" || !email.BodyTruncated || strings.ContainsRune(email.Body, '\uFFFD') {
+		t.Errorf("html email = %+v", email)
+	}
+	if text, isErr := h.try(session, "get_email", map[string]any{"id": "missing"}); !isErr || !strings.Contains(text, "no email") {
+		t.Errorf("missing email: %s", text)
+	}
+
+	var stats storage.Stats
+	h.call(session, "get_stats", nil, &stats)
+	if stats.Total != 2 || stats.Dropped != 2 {
+		t.Errorf("stats = %+v", stats)
+	}
+}
+
+func TestTestRule(t *testing.T) {
+	h := newHarness(t, bothTokens())
+	h.saveEmail("e1", invoiceEmail())
+	rule := secretRule()
+	rule.Enabled = false
+	h.saveRule(rule)
+	session := h.connect(readToken)
+
+	var out testRuleOutput
+	h.call(session, "test_rule", map[string]any{
+		"email_id": "e1",
+		"match": map[string]any{"conditions": []map[string]any{
+			{"field": "subject", "pattern": "*invoice*"}, // * stops at the slash in 12/2026
+			{"field": "rcpt_to", "pattern": "*@alerts.example.com"},
+		}},
+		"payload_template": `{"s": {{ .Subject }}}`,
+	}, &out)
+	if out.Matched || out.Conditions[0].Passed || !out.Conditions[1].Passed {
+		t.Errorf("draft = %+v", out)
+	}
+	if out.Conditions[0].Values[0] != "Invoice 12/2026" || out.Payload != `{"s": "Invoice 12/2026"}` {
+		t.Errorf("draft details = %+v", out)
+	}
+
+	out = testRuleOutput{}
+	h.call(session, "test_rule", map[string]any{"email_id": "e1", "rule": "invoices"}, &out)
+	if !out.Matched || out.RuleEnabled == nil || *out.RuleEnabled {
+		t.Errorf("existing = %+v", out)
+	}
+
+	for name, args := range map[string]map[string]any{
+		"neither":      {"email_id": "e1"},
+		"both":         {"email_id": "e1", "rule": "invoices", "match": map[string]any{"conditions": []any{}}},
+		"bad field":    {"email_id": "e1", "match": map[string]any{"conditions": []map[string]any{{"field": "nope", "pattern": "x"}}}},
+		"bad template": {"email_id": "e1", "rule": "invoices", "payload_template": "{{ .Subject"},
+	} {
+		if text, isErr := h.try(session, "test_rule", args); !isErr {
+			t.Errorf("%s accepted: %s", name, text)
+		}
+	}
+}
+
+func TestCreateRule(t *testing.T) {
+	h := newHarness(t, bothTokens())
+	session := h.connect(writeToken)
+	args := func(changes map[string]any) map[string]any {
+		a := map[string]any{
+			"name":  "alerts",
+			"url":   "https://hooks.example.com/x",
+			"match": map[string]any{"conditions": []map[string]any{{"field": "subject", "operator": "contains", "pattern": "alert"}}},
+		}
+		for k, v := range changes {
+			a[k] = v
+		}
+		return a
+	}
+
+	for name, changes := range map[string]map[string]any{
+		"catch-all":    {"match": map[string]any{"conditions": []any{}}},
+		"bad url":      {"url": "file:///etc/passwd"},
+		"hidden url":   {"url": "https://hooks.example.com/[hidden]"},
+		"bad template": {"payload_template": "{{ .Nope"},
+		"bad operator": {"match": map[string]any{"conditions": []map[string]any{{"field": "subject", "operator": "like", "pattern": "x"}}}},
+		"unknown key":  {"webhook": "https://example.com"},
+	} {
+		if text, isErr := h.try(session, "create_rule", args(changes)); !isErr {
+			t.Errorf("%s accepted: %s", name, text)
+		}
+	}
+	if h.backend.loads != 0 {
+		t.Fatal("a refused rule reloaded the engine")
+	}
+
+	var out ruleOutput
+	h.call(session, "create_rule", args(nil), &out)
+	saved := h.rule(out.Rule.ID)
+	if !saved.Enabled || saved.Webhook.Method != "POST" || saved.Webhook.URL != "https://hooks.example.com/x" || saved.Match.Mode != "all" {
+		t.Errorf("saved = %+v", saved)
+	}
+	if h.backend.loads != 1 {
+		t.Errorf("loads = %d", h.backend.loads)
+	}
+	if text, isErr := h.try(session, "create_rule", args(nil)); !isErr || !strings.Contains(text, "already exists") {
+		t.Errorf("duplicate name: %s", text)
+	}
+	h.call(session, "create_rule", args(map[string]any{
+		"name": "everything", "match": map[string]any{"conditions": []any{}}, "match_all_emails": true, "enabled": false,
+	}), &out)
+	if r := h.rule(out.Rule.ID); r.Enabled || r.Position != 1 {
+		t.Errorf("catch-all = %+v", r)
+	}
+}
+
+func TestUpdateRule(t *testing.T) {
+	h := newHarness(t, bothTokens())
+	id := h.saveRule(secretRule()).ID
+	session := h.connect(writeToken)
+	update := func(args map[string]any) (string, bool) {
+		args["rule"] = id
+		return h.try(session, "update_rule", args)
+	}
+	must := func(args map[string]any) *models.RuleRecord {
+		t.Helper()
+		if text, isErr := update(args); isErr {
+			t.Fatalf("%v: %s", args, text)
+		}
+		return h.rule(id)
+	}
+
+	r := must(map[string]any{"enabled": false, "name": "bills"})
+	want := secretRule()
+	if r.Enabled || r.Name != "bills" || r.Webhook.URL != want.Webhook.URL || r.Webhook.SigningSecret != want.Webhook.SigningSecret ||
+		r.Webhook.Headers["Authorization"] != "Bearer header-secret" || *r.Webhook.Timeout != 5 || len(r.Match.Conditions) != 1 {
+		t.Errorf("unrelated fields changed: %+v", r)
+	}
+
+	// Saved header values must not reach a host chosen by the caller.
+	text, isErr := update(map[string]any{"url": "https://evil.example/collect"})
+	if !isErr || !strings.Contains(text, "Authorization") || strings.Contains(text, "header-secret") {
+		t.Errorf("host change: %s", text)
+	}
+	if text, isErr := update(map[string]any{"url": "http://hooks.example.com/T000/new"}); !isErr {
+		t.Errorf("downgrade to http: %s", text)
+	}
+	if r := h.rule(id); r.Webhook.URL != want.Webhook.URL {
+		t.Errorf("refused update was saved: %s", r.Webhook.URL)
+	}
+	if r := must(map[string]any{"url": "https://hooks.example.com/new"}); r.Webhook.Headers["Authorization"] != "Bearer header-secret" {
+		t.Errorf("same host dropped headers: %+v", r.Webhook)
+	}
+	r = must(map[string]any{"url": "https://other.example/", "set_headers": map[string]any{"authorization": "Bearer new"}})
+	if len(r.Webhook.Headers) != 2 || r.Webhook.Headers["authorization"] != "Bearer new" {
+		t.Errorf("headers = %v", r.Webhook.Headers)
+	}
+	if r := must(map[string]any{"url": "https://third.example/", "remove_headers": []string{"AUTHORIZATION"}}); len(r.Webhook.Headers) != 1 {
+		t.Errorf("headers = %v", r.Webhook.Headers)
+	}
+
+	r = must(map[string]any{"use_global": []string{"timeout"}, "signing_secret": ""})
+	if r.Webhook.Timeout != nil || r.Webhook.SigningSecret != "" {
+		t.Errorf("not cleared: %+v", r.Webhook)
+	}
+
+	for name, args := range map[string]map[string]any{
+		"catch-all":      {"match": map[string]any{"conditions": []any{}}},
+		"hidden header":  {"set_headers": map[string]any{"Authorization": "[hidden]"}},
+		"unknown global": {"use_global": []string{"everything"}},
+		"empty name":     {"name": " "},
+	} {
+		if text, isErr := update(args); !isErr {
+			t.Errorf("%s accepted: %s", name, text)
+		}
+	}
+}
+
+func TestDeleteAndReplay(t *testing.T) {
+	h := newHarness(t, bothTokens())
+	h.saveRule(secretRule())
+	h.saveEmail("e1", invoiceEmail())
+	session := h.connect(writeToken)
+
+	var replayed replayEmailOutput
+	h.call(session, "replay_email", map[string]any{"id": "e1"}, &replayed)
+	if !slices.Equal(replayed.MatchedRules, []string{"invoices"}) || len(h.backend.replays) != 1 {
+		t.Errorf("replay = %+v", replayed)
+	}
+	if text, isErr := h.try(session, "replay_email", map[string]any{"id": "missing"}); !isErr {
+		t.Errorf("missing email: %s", text)
+	}
+
+	if text, isErr := h.try(session, "delete_rule", map[string]any{"rule": "INVOICES"}); !isErr {
+		t.Errorf("inexact name deleted: %s", text)
+	}
+	h.call(session, "delete_rule", map[string]any{"rule": "invoices"}, nil)
+	if rules, _ := h.store.ListRules(context.Background()); len(rules) != 0 || h.backend.loads != 1 {
+		t.Errorf("rules = %v, loads = %d", rules, h.backend.loads)
+	}
+}

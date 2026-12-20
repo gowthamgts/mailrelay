@@ -8,6 +8,8 @@ The web UI can read every email and edit every rule, so it shouldn't be reachabl
 
 The reverse proxy only handles the web UI on port 2623. SMTP on port 25 goes straight to mailrelay. Don't put it behind an HTTP proxy.
 
+If you use [MCP](mcp.md), `/mcp` has its own token and ignores mailrelay's login. With option 3, agents can't get through the proxy's login, so add an exception for exactly `/mcp`.
+
 ## Proxy examples
 
 Each example serves the UI at `https://mail.example.com`, with mailrelay listening on `127.0.0.1:2623` (or `mailrelay:2623` on a shared Docker network). Keep the `Host` header as it is; the login callback URL is built from it.

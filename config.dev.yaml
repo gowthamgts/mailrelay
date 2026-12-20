@@ -55,3 +55,9 @@ webui:
   db_path: "mailrelay-dev.db"
   retention_days: 7
   raw_email_dir: "tmp/emails"
+
+# MCP server for AI agents at /mcp; see docs/mcp.md. Set the tokens through the
+# environment (MAILRELAY_MCP__READ_TOKEN, MAILRELAY_MCP__WRITE_TOKEN) rather than
+# committing them here, and check with scripts/test-mcp.sh.
+mcp:
+  enabled: false # or MAILRELAY_MCP__ENABLED=true

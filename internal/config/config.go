@@ -139,6 +139,10 @@ func validate(cfg *models.AppConfig) error {
 		}
 	}
 
+	if err := validateMCP(cfg); err != nil {
+		return err
+	}
+
 	authModes := []*models.AuthMode{&cfg.Auth.SPF, &cfg.Auth.DKIM, &cfg.Auth.DMARC}
 	authNames := []string{"spf", "dkim", "dmarc"}
 	for i, mode := range authModes {
@@ -158,5 +162,39 @@ func validate(cfg *models.AppConfig) error {
 		}
 	}
 
+	return nil
+}
+
+// minMCPTokenLength rules out guessable tokens; "openssl rand -hex 32" gives 64.
+const minMCPTokenLength = 32
+
+func validateMCP(cfg *models.AppConfig) error {
+	if !cfg.MCP.Enabled {
+		return nil
+	}
+	if !cfg.WebUI.Enabled {
+		return fmt.Errorf("mcp.enabled requires webui.enabled, since emails and rules are stored in its database")
+	}
+	if cfg.MCP.ReadToken == "" && cfg.MCP.WriteToken == "" {
+		return fmt.Errorf("mcp.enabled requires mcp.read_token or mcp.write_token")
+	}
+	for _, t := range []struct{ name, value string }{
+		{"mcp.read_token", cfg.MCP.ReadToken},
+		{"mcp.write_token", cfg.MCP.WriteToken},
+	} {
+		if t.value == "" {
+			continue
+		}
+		if len(t.value) < minMCPTokenLength {
+			return fmt.Errorf("%s must be at least %d characters (try: openssl rand -hex 32)", t.name, minMCPTokenLength)
+		}
+		// Anything else can't be sent in an Authorization header unchanged.
+		if strings.ContainsFunc(t.value, func(r rune) bool { return r <= ' ' || r > '~' }) {
+			return fmt.Errorf("%s must be printable ASCII without spaces", t.name)
+		}
+	}
+	if cfg.MCP.ReadToken == cfg.MCP.WriteToken {
+		return fmt.Errorf("mcp.read_token and mcp.write_token must be different")
+	}
 	return nil
 }

@@ -77,3 +77,10 @@ webui:
   db_path: "mailrelay.db" # MAILRELAY_WEBUI__DB_PATH (Docker default: /data/mailrelay.db)
   retention_days: 7 # MAILRELAY_WEBUI__RETENTION_DAYS (0 = keep forever)
   raw_email_dir: "" # MAILRELAY_WEBUI__RAW_EMAIL_DIR (Docker default: /data/emails)
+
+# MCP server for AI agents at /mcp on http.addr; see docs/mcp.md. Clients send a
+# token as "Authorization: Bearer <token>". Generate with: openssl rand -hex 32
+mcp:
+  enabled: false # MAILRELAY_MCP__ENABLED (needs at least one token below, and webui.enabled)
+  read_token: "" # MAILRELAY_MCP__READ_TOKEN (read emails, deliveries and rules; min 32 characters)
+  write_token: "" # MAILRELAY_MCP__WRITE_TOKEN (the above, plus change rules and replay emails)

@@ -439,6 +439,16 @@ type HTTPConfig struct {
 	ProtectMetrics bool           `json:"protect_metrics,omitempty" koanf:"protect_metrics"`
 }
 
+// MCPConfig controls the Model Context Protocol endpoint for AI agents. The
+// tokens are left out of JSON so saved settings never store them.
+type MCPConfig struct {
+	Enabled bool `json:"enabled" koanf:"enabled"`
+	// ReadToken allows looking at emails, deliveries and rules.
+	ReadToken string `json:"-" koanf:"read_token"`
+	// WriteToken additionally allows changing rules and replaying emails.
+	WriteToken string `json:"-" koanf:"write_token"`
+}
+
 // AppConfig is the top-level configuration.
 type AppConfig struct {
 	LogLevel string        `json:"log_level" koanf:"log_level"`
@@ -448,4 +458,5 @@ type AppConfig struct {
 	Retry    RetryConfig   `json:"retry" koanf:"retry"`
 	Webhook  WebhookPolicy `json:"webhook" koanf:"webhook"`
 	WebUI    WebUIConfig   `json:"webui" koanf:"webui"`
+	MCP      MCPConfig     `json:"mcp" koanf:"mcp"`
 }

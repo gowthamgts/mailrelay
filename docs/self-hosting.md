@@ -184,6 +184,7 @@ Look at the startup logs too. mailrelay warns if `smtp.allowed_recipients` is em
 - [ ] Your webhook receivers check a secret (see [Securing your receivers](webhooks.md#securing-your-receivers)).
 - [ ] `smtp.max_message_bytes` suits your mail (default 25 MB).
 - [ ] The auth checks are `log` until you've watched real mail pass, then `enforce` if you want to reject forgeries.
+- [ ] If [MCP](mcp.md) is on, agents that only need to look use the read token, and tokens are sent only over localhost, a tunnel or HTTPS.
 - [ ] Port 2623 isn't open in your firewall unless you mean it to be.
 
 ## Data, backups and upgrades

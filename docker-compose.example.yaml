@@ -27,6 +27,9 @@ services:
       # - MAILRELAY_WEBHOOK__ALLOW_PRIVATE_NETWORKS=true
       # - MAILRELAY_LOG_LEVEL=debug
       # - MAILRELAY_WEBUI__RETENTION_DAYS=30
+      # MCP server for AI agents (docs/mcp.md). Set the token in a private .env file:
+      # - MAILRELAY_MCP__ENABLED=true
+      # - MAILRELAY_MCP__READ_TOKEN=${MAILRELAY_MCP__READ_TOKEN}
 
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2623/healthz"]

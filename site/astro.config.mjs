@@ -17,7 +17,7 @@ export default defineConfig({
 				{ label: 'Introduction', link: '/' },
 				{
 					label: 'Guides',
-					items: ['self-hosting', 'reverse-proxy', 'webhooks', 'troubleshooting'],
+					items: ['self-hosting', 'reverse-proxy', 'webhooks', 'mcp', 'troubleshooting'],
 				},
 				{ label: 'Reference', items: ['prometheus'] },
 			],
