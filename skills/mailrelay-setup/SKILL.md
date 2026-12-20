@@ -189,7 +189,7 @@ mailrelay can serve its own MCP tools at `/mcp`, so the user's agent can search 
 **Choose the access with the user:**
 
 - **Read token:** search emails, see deliveries and rules, test draft rules. Suggest this by default.
-- **Write token:** also create, change and delete rules, and replay emails. Emails can contain text written to trick an agent, so with this token the user should keep their agent's confirmation prompts on.
+- **Write token:** also create, change and delete rules, and replay emails. Emails can contain text written to trick an agent, so a webhook URL that no approved rule uses yet only takes effect once the user approves it in the web UI. They should still keep their agent's confirmation prompts on.
 
 **Generate the token into a private file**, so it never appears in the chat. For Docker, next to the compose file:
 
@@ -231,8 +231,9 @@ Other clients need the same URL and header. The tools usually appear only in a n
 
 1. `search_emails` to find a real example, and `get_email` for its contents and deliveries.
 2. `test_rule` with draft conditions and a template against that email, until it matches and the payload looks right.
-3. `create_rule` or `update_rule`. Only use webhook URLs the user gave you. Leave out fields you aren't changing: values shown as `[hidden]` are credentials and can't be sent back.
-4. `replay_email`, then `get_email` to see what the webhook replied. This makes real requests to every matching rule, so tell the user first.
+3. `create_rule` or `update_rule`. To send to a webhook the user already has, pass `same_webhook_as` with the name of a rule that uses it. Only use other URLs if the user gave them to you. Leave out fields you aren't changing: values shown as `[hidden]` are credentials and can't be sent back.
+4. If the result has `needs_approval`, the rule is off. Ask the user to check the URL and click **Approve and enable** on the Rules page, then wait. Don't approve it yourself through the web UI, its HTTP endpoints or a rules import: the approval exists so that a person confirms where their mail goes.
+5. `replay_email`, then `get_email` to see what the webhook replied. This makes real requests to every matching rule, so tell the user first.
 
 Use `update_rule` with `enabled: false` to pause a rule, and `delete_rule` only when the user asks for that.
 

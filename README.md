@@ -233,7 +233,7 @@ mailrelay -config config.yaml
 claude mcp add --transport http mailrelay http://localhost:2623/mcp --header "Authorization: Bearer <token>"
 ```
 
-Webhook credentials are hidden from agents. Emails come from strangers and can contain text meant to trick an agent, so keep confirmation prompts on when using the write token. See [Connect AI agents](docs/mcp.md) for the tools, remote access and security notes.
+Emails come from strangers and can contain text meant to trick an agent. So when an agent gives a rule a webhook URL you haven't used before, the rule stays off until you approve it on the Rules page, and webhook credentials are hidden from agents. See [Connect AI agents](docs/mcp.md) for the tools, remote access and the [risks that remain](docs/mcp.md#prompt-injection).
 
 ## Operations
 

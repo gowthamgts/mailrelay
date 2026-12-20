@@ -115,12 +115,13 @@
           data-rule-webhook-max-wait="{{if .Webhook.MaxWait}}{{.Webhook.MaxWait}}{{end}}"
           data-rule-webhook-retry-on-timeout="{{if .Webhook.RetryOnTimeout}}{{if derefBool .Webhook.RetryOnTimeout}}yes{{else}}no{{end}}{{end}}"
         >
-          <div class="flex items-start gap-3 px-4 py-3.5 sm:px-5 {{if not .Enabled}}opacity-55{{end}}">
-            <span class="mt-1.5 inline-flex h-2 w-2 shrink-0 rounded-full {{if .Enabled}}bg-emerald-500{{else}}bg-zinc-300 dark:bg-zinc-600{{end}}" title="{{if .Enabled}}Enabled{{else}}Paused{{end}}"></span>
+          <div class="flex items-start gap-3 px-4 py-3.5 sm:px-5 {{if and (not .Enabled) (not .PendingApproval)}}opacity-55{{end}}">
+            <span class="mt-1.5 inline-flex h-2 w-2 shrink-0 rounded-full {{if .Enabled}}bg-emerald-500{{else if .PendingApproval}}bg-amber-500{{else}}bg-zinc-300 dark:bg-zinc-600{{end}}" title="{{if .Enabled}}Enabled{{else if .PendingApproval}}Needs approval{{else}}Paused{{end}}"></span>
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2">
                 <h3 class="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">{{.Name}}</h3>
-                {{if not .Enabled}}<span class="shrink-0 rounded-full bg-zinc-100 dark:bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-zinc-500">Paused</span>{{end}}
+                {{if .PendingApproval}}<span class="shrink-0 rounded-full bg-amber-50 dark:bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400">Needs approval</span>
+                {{else if not .Enabled}}<span class="shrink-0 rounded-full bg-zinc-100 dark:bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-zinc-500">Paused</span>{{end}}
               </div>
               <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
                 {{$conds := .Match.Conditions}}
@@ -141,10 +142,21 @@
               <div class="mt-2 flex items-center gap-2 min-w-0 text-xs text-zinc-500">
                 <svg class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" /></svg>
                 <span class="shrink-0 font-mono text-[11px] font-medium text-zinc-600 dark:text-zinc-400">{{.Webhook.Method}}</span>
-                <span class="font-mono text-[11px] truncate">{{.Webhook.URL}}</span>
+                <span class="font-mono text-[11px] {{if .PendingApproval}}break-all{{else}}truncate{{end}}">{{.Webhook.URL}}</span>
               </div>
+              {{if .PendingApproval}}
+              <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 cursor-default" onclick="event.stopPropagation()">
+                <form method="POST" action="/rules/{{.ID}}/approve">
+                  <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                  <input type="hidden" name="webhook_url" value="{{.Webhook.URL}}">
+                  <button type="submit" aria-label="Approve and enable rule {{.Name}}" class="btn-primary inline-flex items-center rounded-lg px-3 h-8 text-xs shadow-sm transition-all btn-press">Approve and enable</button>
+                </form>
+                <p class="text-xs text-zinc-600 dark:text-zinc-400">An AI agent set this webhook. Approve it only if you recognize the URL: matching emails will be sent there.</p>
+              </div>
+              {{end}}
             </div>
             <div class="flex items-center gap-0.5 shrink-0 sm:opacity-60 sm:group-hover:opacity-100 transition-opacity" onclick="event.stopPropagation()">
+              {{if not .PendingApproval}}
               <form method="POST" action="/rules/{{.ID}}/toggle" class="inline">
                 <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
                 <button type="submit" title="{{if .Enabled}}Pause{{else}}Resume{{end}}" aria-label="{{if .Enabled}}Pause{{else}}Resume{{end}} rule"
@@ -156,6 +168,7 @@
                   {{end}}
                 </button>
               </form>
+              {{end}}
               <button onclick="openEditFromCard(this.closest('[data-rule-id]'))" title="Edit" aria-label="Edit rule"
                 class="inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors">
                 <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" /></svg>

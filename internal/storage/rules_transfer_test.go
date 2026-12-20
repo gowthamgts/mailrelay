@@ -120,3 +120,30 @@ func TestRulesImportDatabaseFailures(t *testing.T) {
 		t.Fatal("expected closed database failure")
 	}
 }
+
+func TestImportApprovesOnlyEnabledRules(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	rule := &models.RuleRecord{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{URL: "https://example.com/", Method: "POST"}}
+	if err := s.SaveRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	item := models.TransferRule{Name: "a", Position: 3, Webhook: rule.Webhook}
+	for _, enabled := range []bool{false, true} {
+		item.Enabled = enabled
+		if err := s.ImportRules(ctx, []models.TransferRule{item}, false); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.GetRule(ctx, rule.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.PendingApproval == enabled {
+			t.Errorf("enabled = %v: pending = %v", enabled, got.PendingApproval)
+		}
+	}
+}

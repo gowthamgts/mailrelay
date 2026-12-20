@@ -1079,3 +1079,54 @@ func TestReplayQueueFailure(t *testing.T) {
 		t.Fatalf("failed replay changed email: %+v,%v", email, err)
 	}
 }
+
+func TestRuleApproval(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	rule := &models.RuleRecord{
+		Name: "from agent", PendingApproval: true,
+		Webhook: models.WebhookConfig{URL: "https://hooks.example.com/full/path", Method: "POST"},
+	}
+	if err := e.store.SaveRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	pending := func() bool {
+		t.Helper()
+		r, err := e.store.GetRule(ctx, rule.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.PendingApproval == r.Enabled {
+			t.Fatalf("pending = %v, enabled = %v", r.PendingApproval, r.Enabled)
+		}
+		return r.PendingApproval
+	}
+
+	body := e.do(t, "GET", "/rules", nil, false).Body.String()
+	for _, want := range []string{"Needs approval", "https://hooks.example.com/full/path", "/rules/" + rule.ID + "/approve"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("rules page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "/rules/"+rule.ID+"/toggle") {
+		t.Error("pending rule can be resumed without approval")
+	}
+
+	if rec := e.do(t, "POST", "/rules/"+rule.ID+"/toggle", nil, false); rec.Code != http.StatusUnprocessableEntity || !pending() {
+		t.Errorf("toggle = %d", rec.Code)
+	}
+	for _, form := range []url.Values{nil, {"webhook_url": {"https://hooks.example.com/what-was-shown"}}} {
+		if rec := e.do(t, "POST", "/rules/"+rule.ID+"/approve", form, false); rec.Code != http.StatusUnprocessableEntity || !pending() {
+			t.Errorf("approve with %v = %d", form, rec.Code)
+		}
+	}
+	if rec := e.do(t, "POST", "/rules/missing/approve", nil, false); rec.Code != http.StatusNotFound {
+		t.Errorf("missing = %d", rec.Code)
+	}
+	if rec := e.do(t, "POST", "/rules/"+rule.ID+"/approve", url.Values{"webhook_url": {rule.Webhook.URL}}, false); rec.Code != http.StatusSeeOther || pending() {
+		t.Errorf("approve = %d", rec.Code)
+	}
+	if strings.Contains(e.do(t, "GET", "/rules", nil, false).Body.String(), "Needs approval") {
+		t.Error("still shown as needing approval")
+	}
+}

@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/smtp"
+	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +96,37 @@ mcp: {enabled: true, write_token: %q}
 		"name": "invoices", "url": hook.URL + "/secret-path", "payload_template": `{"s": {{ .Subject }}}`,
 		"match": map[string]any{"conditions": []map[string]any{{"field": "subject", "operator": "contains", "pattern": "invoice"}}},
 	})
+
+	// The agent chose the URL, so nothing is sent there yet, whatever it tries.
+	call("update_rule", map[string]any{"rule": "invoices", "enabled": true})
+	if matched := call("replay_email", map[string]any{"id": id})["matched_rules"].([]any); len(matched) != 0 {
+		t.Fatalf("unapproved rule fired: %v", matched)
+	}
+
+	// A person approves it on the Rules page.
+	jar, _ := cookiejar.New(nil)
+	browser := &http.Client{Jar: jar}
+	resp, err := browser.Get(base + "/rules")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	action := regexp.MustCompile(`/rules/[^/"]+/approve`).FindString(string(page))
+	if action == "" || !strings.Contains(string(page), hook.URL+"/secret-path") {
+		t.Fatal("rules page has no approval with the full URL")
+	}
+	resp, err = browser.PostForm(base+action, url.Values{
+		"csrf_token": {jar.Cookies(resp.Request.URL)[0].Value}, "webhook_url": {hook.URL + "/secret-path"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("approve = %d", resp.StatusCode)
+	}
+
 	call("replay_email", map[string]any{"id": id})
 	select {
 	case body := <-received:

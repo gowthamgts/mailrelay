@@ -355,6 +355,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rules/{id}", h.handleRuleUpdate)
 	mux.HandleFunc("DELETE /rules/{id}", h.handleRuleDelete)
 	mux.HandleFunc("POST /rules/{id}/toggle", h.handleRuleToggle)
+	mux.HandleFunc("POST /rules/{id}/approve", h.handleRuleApprove)
 	mux.HandleFunc("POST /rules/test-webhook", h.handleTestWebhook)
 }
 
@@ -1050,12 +1051,51 @@ func (h *Handler) handleRuleToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if rule.PendingApproval {
+		h.renderRulesWithError(w, r, "Approve this rule's webhook before turning it on.", nil, false)
+		return
+	}
+
 	rule.Enabled = !rule.Enabled
 	if err := h.store.UpdateRule(r.Context(), rule); err != nil {
 		slog.Error("failed to toggle rule", "error", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
+
+	if err := h.reloadRules(r.Context()); err != nil {
+		slog.Error("failed to reload rules", "error", err)
+	}
+
+	http.Redirect(w, r, "/rules", http.StatusSeeOther)
+}
+
+// handleRuleApprove accepts the webhook URL an agent gave a rule and turns the
+// rule on.
+func (h *Handler) handleRuleApprove(w http.ResponseWriter, r *http.Request) {
+	rule, err := h.store.GetRule(r.Context(), r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	}
+	if !rule.PendingApproval {
+		http.Redirect(w, r, "/rules", http.StatusSeeOther)
+		return
+	}
+	// The agent may have changed the URL since the page was loaded.
+	if r.FormValue("webhook_url") != rule.Webhook.URL {
+		h.renderRulesWithError(w, r, "The webhook URL changed since you opened this page. Check it again before approving.", nil, false)
+		return
+	}
+
+	rule.PendingApproval = false
+	rule.Enabled = true
+	if err := h.store.UpdateRule(r.Context(), rule); err != nil {
+		slog.Error("failed to approve rule", "error", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	slog.Info("rule approved in the web UI", "rule", rule.Name, "id", rule.ID)
 
 	if err := h.reloadRules(r.Context()); err != nil {
 		slog.Error("failed to reload rules", "error", err)

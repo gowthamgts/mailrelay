@@ -315,6 +315,9 @@ type RuleRecord struct {
 	Position  int           `json:"position"`
 	CreatedAt time.Time     `json:"created_at"`
 	UpdatedAt time.Time     `json:"updated_at"`
+	// PendingApproval marks a rule whose webhook URL was set by an agent and not
+	// yet approved in the web UI. Such a rule is never enabled.
+	PendingApproval bool `json:"pending_approval,omitempty"`
 }
 
 // ToRule converts a RuleRecord to a Rule for use in the matching engine.
