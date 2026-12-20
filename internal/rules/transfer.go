@@ -27,7 +27,7 @@ type RulesFile struct {
 }
 
 func Portable(r models.RuleRecord) TransferRule {
-	return TransferRule{Name: r.Name, Enabled: r.Enabled, Position: r.Position, Match: r.Match, Webhook: r.Webhook}
+	return TransferRule{Name: r.Name, Enabled: r.Enabled, Position: r.Position, Match: r.Match, Webhook: r.Webhook, PendingApproval: r.PendingApproval}
 }
 
 func Export(records []models.RuleRecord, format string) ([]byte, error) {

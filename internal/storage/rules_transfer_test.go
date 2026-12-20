@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/gowthamgts/mailrelay/internal/models"
 )
@@ -145,5 +146,66 @@ func TestImportApprovesOnlyEnabledRules(t *testing.T) {
 		if got.PendingApproval == enabled {
 			t.Errorf("enabled = %v: pending = %v", enabled, got.PendingApproval)
 		}
+	}
+}
+
+func TestRestoreKeepsPendingApproval(t *testing.T) {
+	ctx := context.Background()
+	item := models.TransferRule{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{URL: "https://example.com/", Method: "POST"}}
+	for name, replace := range map[string]bool{"merge": false, "replace": true} {
+		t.Run(name, func(t *testing.T) {
+			s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			// The rule was approved and paused since the export.
+			if err := s.SaveRule(ctx, &models.RuleRecord{Name: "a", Webhook: item.Webhook}); err != nil {
+				t.Fatal(err)
+			}
+			for _, enabled := range []bool{false, true} {
+				item.Enabled = enabled
+				if err := s.ImportRules(ctx, []models.TransferRule{item}, replace); err != nil {
+					t.Fatal(err)
+				}
+				got, err := s.ListRules(ctx)
+				if err != nil || len(got) != 1 {
+					t.Fatal(got, err)
+				}
+				if got[0].PendingApproval == enabled {
+					t.Errorf("enabled = %v: pending = %v", enabled, got[0].PendingApproval)
+				}
+			}
+		})
+	}
+}
+
+func TestApproveRule(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	rule := &models.RuleRecord{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{URL: "https://example.com/", Method: "POST"}}
+	if err := s.SaveRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	stale := rule.UpdatedAt
+	if err := s.UpdateRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	current := rule.UpdatedAt
+	for _, step := range []struct {
+		name string
+		at   time.Time
+		want bool
+	}{{"stale", stale, false}, {"current", current, true}, {"again", current, false}} {
+		if ok, err := s.ApproveRule(ctx, rule.ID, step.at); err != nil || ok != step.want {
+			t.Errorf("%s = %v, %v", step.name, ok, err)
+		}
+	}
+	if got, err := s.GetRule(ctx, rule.ID); err != nil || !got.Enabled || got.PendingApproval {
+		t.Errorf("rule = %+v, %v", got, err)
 	}
 }

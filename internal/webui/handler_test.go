@@ -1115,7 +1115,14 @@ func TestRuleApproval(t *testing.T) {
 	if rec := e.do(t, "POST", "/rules/"+rule.ID+"/toggle", nil, false); rec.Code != http.StatusUnprocessableEntity || !pending() {
 		t.Errorf("toggle = %d", rec.Code)
 	}
-	for _, form := range []url.Values{nil, {"webhook_url": {"https://hooks.example.com/what-was-shown"}}} {
+	shown := rule.UpdatedAt
+	// The agent widens the rule after the page was loaded.
+	rule.Match = models.MatcherConfig{}
+	rule.Webhook.PayloadTemplate = `{"all": {{ .TextBody }}}`
+	if err := e.store.UpdateRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	for _, form := range []url.Values{nil, {"updated_at": {ruleVersion(shown)}}} {
 		if rec := e.do(t, "POST", "/rules/"+rule.ID+"/approve", form, false); rec.Code != http.StatusUnprocessableEntity || !pending() {
 			t.Errorf("approve with %v = %d", form, rec.Code)
 		}
@@ -1123,10 +1130,51 @@ func TestRuleApproval(t *testing.T) {
 	if rec := e.do(t, "POST", "/rules/missing/approve", nil, false); rec.Code != http.StatusNotFound {
 		t.Errorf("missing = %d", rec.Code)
 	}
-	if rec := e.do(t, "POST", "/rules/"+rule.ID+"/approve", url.Values{"webhook_url": {rule.Webhook.URL}}, false); rec.Code != http.StatusSeeOther || pending() {
+	if rec := e.do(t, "POST", "/rules/"+rule.ID+"/approve", url.Values{"updated_at": {ruleVersion(rule.UpdatedAt)}}, false); rec.Code != http.StatusSeeOther || pending() {
 		t.Errorf("approve = %d", rec.Code)
 	}
 	if strings.Contains(e.do(t, "GET", "/rules", nil, false).Body.String(), "Needs approval") {
 		t.Error("still shown as needing approval")
+	}
+}
+
+// Only a person who typed a new URL over the one they were shown has chosen the
+// destination. Any other edit leaves the approval to the Approve button.
+func TestEditingPendingRule(t *testing.T) {
+	const agentURL, ownURL = "https://agent.example/", "https://own.example/"
+	for name, tc := range map[string]struct {
+		url         string
+		stale       bool
+		wantPending bool
+	}{
+		"same url":      {agentURL, false, true},
+		"new url":       {ownURL, false, false},
+		"new url stale": {ownURL, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEnv(t)
+			ctx := context.Background()
+			rule := &models.RuleRecord{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{URL: agentURL, Method: "POST"}}
+			if err := e.store.SaveRule(ctx, rule); err != nil {
+				t.Fatal(err)
+			}
+			version := ruleVersion(rule.UpdatedAt)
+			if tc.stale {
+				if err := e.store.UpdateRule(ctx, rule); err != nil {
+					t.Fatal(err)
+				}
+			}
+			form := url.Values{"name": {"b"}, "webhook_url": {tc.url}, "webhook_method": {"POST"}, "updated_at": {version}}
+			if rec := e.do(t, "POST", "/rules/"+rule.ID, form, false); rec.Code != http.StatusSeeOther {
+				t.Fatalf("status = %d", rec.Code)
+			}
+			got, err := e.store.GetRule(ctx, rule.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.PendingApproval != tc.wantPending || got.Enabled || got.Name != "b" || got.Webhook.URL != tc.url {
+				t.Errorf("rule = %+v", got)
+			}
+		})
 	}
 }

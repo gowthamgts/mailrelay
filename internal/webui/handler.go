@@ -245,6 +245,7 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 		"durationSeconds": func(d time.Duration) int {
 			return int(d.Seconds())
 		},
+		"ruleVersion": ruleVersion,
 		"derefBool": func(b *bool) bool {
 			if b == nil {
 				return false
@@ -306,6 +307,14 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 // Call this at startup after the handler is created.
 func (h *Handler) LoadRules(ctx context.Context) error {
 	return h.reloadRules(ctx)
+}
+
+// Config returns a copy of the current configuration, including changes made on
+// the Settings page.
+func (h *Handler) Config() models.AppConfig {
+	h.cfgMu.RLock()
+	defer h.cfgMu.RUnlock()
+	return *h.config
 }
 
 // SetSMTPServer sets the SMTP server reference for hot-reloading auth config.
@@ -1007,11 +1016,19 @@ func (h *Handler) handleRuleUpdate(w http.ResponseWriter, r *http.Request) {
 	existing.Name = rule.Name
 	existing.Match = rule.Match
 	rule.Webhook.SigningSecret = ruleSigningSecret(r, existing.Webhook.SigningSecret)
+	// Someone who replaces an agent's URL has chosen the destination, so there is
+	// nothing left to approve; the rule stays paused. If the agent changed the rule
+	// after the form was opened, the URL in the form may be the agent's too.
+	if rule.Webhook.URL != existing.Webhook.URL && sameRuleVersion(r, existing) {
+		existing.PendingApproval = false
+	}
 	existing.Webhook = rule.Webhook
 
 	if err := h.store.UpdateRule(r.Context(), existing); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint") {
 			rule.ID = id
+			// Keep the version the form was opened with; see sameRuleVersion.
+			rule.UpdatedAt, _ = time.Parse(time.RFC3339Nano, r.FormValue("updated_at"))
 			h.renderRulesWithError(w, r, "A rule with this name already exists.", rule, true)
 			return
 		}
@@ -1082,17 +1099,18 @@ func (h *Handler) handleRuleApprove(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/rules", http.StatusSeeOther)
 		return
 	}
-	// The agent may have changed the URL since the page was loaded.
-	if r.FormValue("webhook_url") != rule.Webhook.URL {
-		h.renderRulesWithError(w, r, "The webhook URL changed since you opened this page. Check it again before approving.", nil, false)
-		return
+	// The agent may have changed the rule since the page was loaded.
+	approved := false
+	if sameRuleVersion(r, rule) {
+		approved, err = h.store.ApproveRule(r.Context(), rule.ID, rule.UpdatedAt)
+		if err != nil {
+			slog.Error("failed to approve rule", "error", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
 	}
-
-	rule.PendingApproval = false
-	rule.Enabled = true
-	if err := h.store.UpdateRule(r.Context(), rule); err != nil {
-		slog.Error("failed to approve rule", "error", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	if !approved {
+		h.renderRulesWithError(w, r, "This rule changed since you opened the page. Check it again before approving.", nil, false)
 		return
 	}
 	slog.Info("rule approved in the web UI", "rule", rule.Name, "id", rule.ID)
@@ -1102,6 +1120,16 @@ func (h *Handler) handleRuleApprove(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Redirect(w, r, "/rules", http.StatusSeeOther)
+}
+
+// sameRuleVersion reports whether a form was rendered from the rule as it is now.
+func sameRuleVersion(r *http.Request, rule *models.RuleRecord) bool {
+	return r.FormValue("updated_at") == ruleVersion(rule.UpdatedAt)
+}
+
+// ruleVersion identifies a saved state of a rule in forms.
+func ruleVersion(updatedAt time.Time) string {
+	return updatedAt.UTC().Format(time.RFC3339Nano)
 }
 
 func (h *Handler) handleTestWebhook(w http.ResponseWriter, r *http.Request) {

@@ -126,7 +126,7 @@ type updateRuleInput struct {
 	Enabled         *bool             `json:"enabled,omitempty"`
 	Match           *matchInput       `json:"match,omitempty" jsonschema:"replaces the mode and all conditions, so include the ones to keep"`
 	MatchAllEmails  bool              `json:"match_all_emails,omitempty" jsonschema:"confirms that removing every condition is meant to match every email"`
-	URL             *string           `json:"url,omitempty" jsonschema:"full new webhook URL; leave out to keep the saved one"`
+	URL             *string           `json:"url,omitempty" jsonschema:"full new webhook URL; leave out to keep the saved one. Saved credential headers and the signing secret don't carry over to a new URL: give them again or remove them."`
 	SameWebhookAs   string            `json:"same_webhook_as,omitempty" jsonschema:"ID or exact name of a rule whose URL, method, headers and signing secret to copy"`
 	Method          *string           `json:"method,omitempty"`
 	SetHeaders      map[string]string `json:"set_headers,omitempty" jsonschema:"headers to add or replace; others stay"`
@@ -205,9 +205,6 @@ func (in updateRuleInput) apply(rule *models.RuleRecord) error {
 	if in.PayloadTemplate != nil {
 		wh.PayloadTemplate = *in.PayloadTemplate
 	}
-	if in.SigningSecret != nil {
-		wh.SigningSecret = *in.SigningSecret
-	}
 	for _, name := range in.UseGlobal {
 		switch name {
 		case "timeout":
@@ -242,9 +239,10 @@ func (in updateRuleInput) apply(rule *models.RuleRecord) error {
 	return in.applyDestination(wh)
 }
 
-// applyDestination changes the URL and headers. Saved header values may be
-// credentials that the caller can't see, so they are never sent to a new host
-// unless the caller supplies them again.
+// applyDestination changes the URL, headers and signing secret. Saved values may
+// be credentials that the caller can't see, so they never move to a new URL
+// unless the caller supplies them again. That holds within a host too, since
+// paths on a shared host such as ntfy.sh belong to different people.
 func (in updateRuleInput) applyDestination(wh *models.WebhookConfig) error {
 	headers := make(map[string]string, len(wh.Headers)+len(in.SetHeaders))
 	for name, value := range wh.Headers {
@@ -261,7 +259,7 @@ func (in updateRuleInput) applyDestination(wh *models.WebhookConfig) error {
 	}
 	if in.URL != nil {
 		newURL := strings.TrimSpace(*in.URL)
-		if origin(newURL) != origin(wh.URL) {
+		if newURL != wh.URL {
 			var kept []string
 			for name := range headers {
 				if !isPlainHeader(name) {
@@ -270,10 +268,16 @@ func (in updateRuleInput) applyDestination(wh *models.WebhookConfig) error {
 			}
 			if len(kept) > 0 {
 				slices.Sort(kept)
-				return fmt.Errorf("the new URL is on a different host, which would receive the saved values of these headers: %s. Give them again in set_headers, or drop them with remove_headers", strings.Join(kept, ", "))
+				return fmt.Errorf("the new URL would receive the saved values of these headers: %s. Give them again in set_headers, or drop them with remove_headers. To use the webhook of another rule with its credentials, give same_webhook_as instead of url", strings.Join(kept, ", "))
+			}
+			if wh.SigningSecret != "" && in.SigningSecret == nil {
+				return errors.New("requests to the new URL would be signed with the saved signing secret. Give a new signing_secret, or an empty string to turn signing off. To use the webhook of another rule with its credentials, give same_webhook_as instead of url")
 			}
 		}
 		wh.URL = newURL
+	}
+	if in.SigningSecret != nil {
+		wh.SigningSecret = *in.SigningSecret
 	}
 	for name, value := range in.SetHeaders {
 		headers[strings.TrimSpace(name)] = value

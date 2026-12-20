@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"encoding/base64"
 	"net/url"
 	"regexp"
 	"slices"
@@ -34,15 +35,6 @@ func hideURL(raw string) string {
 	return base + "/" + hidden
 }
 
-// origin is the part of a URL that decides who receives a request.
-func origin(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return ""
-	}
-	return strings.ToLower(u.Scheme + "://" + u.Host)
-}
-
 var urlPattern = regexp.MustCompile(`https?://[^\s"'<>\\]+`)
 
 // hideURLs shortens every URL in an error message; Go's HTTP errors quote them.
@@ -65,7 +57,7 @@ func ruleSecrets(records []models.RuleRecord) []string {
 		if hideURL(r.Webhook.URL) != r.Webhook.URL {
 			add(r.Webhook.URL)
 			if u, err := url.Parse(r.Webhook.URL); err == nil {
-				add(u.RequestURI())
+				addURLParts(u, add)
 			}
 		}
 		for name, value := range r.Webhook.Headers {
@@ -80,6 +72,41 @@ func ruleSecrets(records []models.RuleRecord) []string {
 	}
 	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
 	return secrets
+}
+
+// addURLParts adds the pieces of a webhook URL that can hold a credential.
+// Receivers that echo a parsed request return them one by one.
+func addURLParts(u *url.URL, add func(string)) {
+	add(u.RequestURI())
+	add(u.Path)
+	add(u.EscapedPath())
+	for _, pair := range strings.Split(u.RawQuery, "&") {
+		_, value, _ := strings.Cut(pair, "=")
+		add(value)
+	}
+	for _, values := range u.Query() {
+		for _, value := range values {
+			add(value)
+		}
+	}
+	if u.User == nil {
+		return
+	}
+	name := u.User.Username()
+	password, _ := u.User.Password()
+	if password == "" {
+		add(name) // some services take a token as the username
+	}
+	add(password)
+	// Go sends the user info as basic auth.
+	add(base64.StdEncoding.EncodeToString([]byte(name + ":" + password)))
+}
+
+// cleanText prepares text from outside for a tool result: no invisible
+// characters, no credentials, and at most limit bytes. Invisible characters go
+// first, since removing them could complete a credential.
+func cleanText(s string, secrets []string, limit int) (string, bool) {
+	return truncate(hideSecrets(dropInvisible(s), secrets), limit)
 }
 
 func hideSecrets(s string, secrets []string) string {

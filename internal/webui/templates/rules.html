@@ -102,6 +102,7 @@
           onclick="openEditFromCard(this)"
           data-rule-id="{{.ID}}"
           data-rule-name="{{.Name}}"
+          data-rule-version="{{ruleVersion .UpdatedAt}}"
           data-rule-enabled="{{.Enabled}}"
           data-rule-match='{{matchConfigJSON .Match}}'
           data-rule-signed="{{if .Webhook.SigningSecret}}true{{else}}false{{end}}"
@@ -148,7 +149,7 @@
               <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 cursor-default" onclick="event.stopPropagation()">
                 <form method="POST" action="/rules/{{.ID}}/approve">
                   <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-                  <input type="hidden" name="webhook_url" value="{{.Webhook.URL}}">
+                  <input type="hidden" name="updated_at" value="{{ruleVersion .UpdatedAt}}">
                   <button type="submit" aria-label="Approve and enable rule {{.Name}}" class="btn-primary inline-flex items-center rounded-lg px-3 h-8 text-xs shadow-sm transition-all btn-press">Approve and enable</button>
                 </form>
                 <p class="text-xs text-zinc-600 dark:text-zinc-400">An AI agent set this webhook. Approve it only if you recognize the URL: matching emails will be sent there.</p>
@@ -225,6 +226,7 @@
 
         <form id="rule-form" method="POST" action="/rules">
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <input type="hidden" id="rule_version" name="updated_at">
           {{/* Name section */}}
           <div class="px-6 sm:px-8 pt-6 pb-6">
             <label for="name" class="block text-sm font-medium text-foreground dark:text-zinc-200 mb-2">Rule Name <span class="text-red-500">*</span></label>
@@ -580,6 +582,7 @@
       openFormModal({
         id: el.dataset.ruleId,
         name: el.dataset.ruleName,
+        version: el.dataset.ruleVersion,
         mode: matchData.mode || 'all',
         conditions: conds,
         signed: el.dataset.ruleSigned === "true",
@@ -607,6 +610,7 @@
       form.reset();
       clearConditions();
       document.getElementById('rule_id').value = editData ? editData.id || '' : '';
+      document.getElementById('rule_version').value = editData ? editData.version || '' : '';
       document.getElementById('signing_secret').type = 'password';
       document.getElementById('signing_secret').disabled = false;
       document.getElementById('signing_secret').placeholder = editData && editData.signed ? '•••••••• (leave blank to keep)' : 'Leave blank for unsigned requests';
@@ -1312,6 +1316,7 @@
       openFormModal({
         id: '{{.EditRule.ID}}',
         name: '{{.EditRule.Name}}',
+        version: '{{ruleVersion .EditRule.UpdatedAt}}',
         mode: matchData.mode || 'all',
         conditions: conds,
         signed: {{if .EditRule.Webhook.SigningSecret}}true{{else}}false{{end}},

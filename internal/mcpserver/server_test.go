@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gowthamgts/mailrelay/internal/models"
 	"github.com/gowthamgts/mailrelay/internal/storage"
@@ -26,6 +28,14 @@ type fakeBackend struct {
 }
 
 func (b *fakeBackend) LoadRules(context.Context) error { b.loads++; return nil }
+func (b *fakeBackend) Config() models.AppConfig {
+	return models.AppConfig{
+		Auth:  models.AuthConfig{SPF: models.AuthModeEnforce, DKIM: models.AuthModeLog, DMARC: models.AuthModeOff},
+		Retry: models.RetryConfig{MaxRetries: 3, InitialWait: 500 * time.Millisecond},
+		WebUI: models.WebUIConfig{RetentionDays: 7},
+		MCP:   bothTokens(),
+	}
+}
 func (b *fakeBackend) Replay(_ context.Context, id string) ([]string, error) {
 	b.replays = append(b.replays, id)
 	return []string{"invoices"}, nil
@@ -238,7 +248,7 @@ func TestToolsPerToken(t *testing.T) {
 		slices.Sort(names)
 		return names
 	}
-	read := []string{"get_email", "get_stats", "list_rules", "search_emails", "test_rule"}
+	read := []string{"get_email", "get_settings", "get_stats", "list_rules", "search_emails", "test_rule"}
 	if got := list(readToken); !slices.Equal(got, read) {
 		t.Errorf("read tools = %v", got)
 	}
@@ -293,6 +303,42 @@ func TestCredentialsAreHidden(t *testing.T) {
 	}
 }
 
+// Receivers that echo a request return its URL in pieces.
+func TestEchoedURLPartsAreHidden(t *testing.T) {
+	secrets := ruleSecrets([]models.RuleRecord{
+		{Webhook: models.WebhookConfig{URL: "https://user:pass%40word1@example.com/hook/path-token?api_key=query%2Ftoken&v=1"}},
+		{Webhook: models.WebhookConfig{URL: "https://username-token@example.com/"}},
+	})
+	for _, leak := range []string{
+		"/hook/path-token", "query/token", "query%2Ftoken", "pass@word1", "username-token",
+		base64.StdEncoding.EncodeToString([]byte("user:pass@word1")),
+		"query/\u200btoken", // removing the invisible character must not restore it
+	} {
+		if got, _ := cleanText(`{"x":"`+leak+`"}`, secrets, 1000); got != `{"x":"[hidden]"}` {
+			t.Errorf("%q: %s", leak, got)
+		}
+	}
+	if got, _ := cleanText("user v=1 ok", secrets, 1000); got != "user v=1 ok" {
+		t.Errorf("harmless text hidden: %s", got)
+	}
+}
+
+func TestRequestBodyLimit(t *testing.T) {
+	h := newHarness(t, bothTokens())
+	req, _ := http.NewRequest("POST", h.url, strings.NewReader(strings.Repeat(" ", maxRequestBytes+1)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+readToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("status = %d", resp.StatusCode)
+	}
+}
+
 func TestReadEmails(t *testing.T) {
 	h := newHarness(t, bothTokens())
 	h.saveEmail("e1", invoiceEmail())
@@ -309,6 +355,10 @@ func TestReadEmails(t *testing.T) {
 	h.call(session, "search_emails", map[string]any{"limit": 1}, &found)
 	if found.Total != 2 || len(found.Emails) != 1 {
 		t.Errorf("limited search = %+v", found)
+	}
+	var settings settingsOutput
+	if text := h.call(session, "get_settings", nil, &settings); strings.Contains(text, "token") || settings.Auth.SPF != "enforce" || settings.InitialWait != 0.5 || settings.RetentionDays != 7 {
+		t.Errorf("settings = %s", text)
 	}
 	for _, args := range []map[string]any{{"status": "lost"}, {"limit": 1000}, {"offset": -1}} {
 		if text, isErr := h.try(session, "search_emails", args); !isErr {
@@ -328,13 +378,26 @@ func TestReadEmails(t *testing.T) {
 	if email.BodyFormat != "html" || !email.BodyTruncated || strings.ContainsRune(email.Body, '\uFFFD') {
 		t.Errorf("html email = %+v", email)
 	}
+	stub := invoiceEmail()
+	stub.TextBody, stub.HTMLBody = "View in browser", "<p>Amount</p>"
+	h.saveEmail("e3", stub)
+	for format, want := range map[string]string{"": "View in browser", "text": "View in browser", "html": "<p>Amount</p>"} {
+		email = getEmailOutput{}
+		h.call(session, "get_email", map[string]any{"id": "e3", "body_format": format}, &email)
+		if email.Body != want || !email.HasHTML {
+			t.Errorf("format %q = %+v", format, email)
+		}
+	}
+	if text, isErr := h.try(session, "get_email", map[string]any{"id": "e3", "body_format": "pdf"}); !isErr {
+		t.Errorf("bad format accepted: %s", text)
+	}
 	if text, isErr := h.try(session, "get_email", map[string]any{"id": "missing"}); !isErr || !strings.Contains(text, "no email") {
 		t.Errorf("missing email: %s", text)
 	}
 
 	var stats storage.Stats
 	h.call(session, "get_stats", nil, &stats)
-	if stats.Total != 2 || stats.Dropped != 2 {
+	if stats.Total != 3 || stats.Dropped != 3 {
 		t.Errorf("stats = %+v", stats)
 	}
 }
@@ -466,14 +529,24 @@ func TestUpdateRule(t *testing.T) {
 	if r := h.rule(id); r.Webhook.URL != want.Webhook.URL {
 		t.Errorf("refused update was saved: %s", r.Webhook.URL)
 	}
-	if r := must(map[string]any{"url": "https://hooks.example.com/new"}); r.Webhook.Headers["Authorization"] != "Bearer header-secret" {
-		t.Errorf("same host dropped headers: %+v", r.Webhook)
+	// Another path on the same host may belong to somebody else.
+	if text, isErr := update(map[string]any{"url": "https://hooks.example.com/T000/new", "signing_secret": ""}); !isErr || !strings.Contains(text, "Authorization") {
+		t.Errorf("path change kept headers: %s", text)
 	}
-	r = must(map[string]any{"url": "https://other.example/", "set_headers": map[string]any{"authorization": "Bearer new"}})
+	if text, isErr := update(map[string]any{"url": "https://other.example/", "remove_headers": []string{"Authorization"}}); !isErr || !strings.Contains(text, "signing secret") {
+		t.Errorf("signing secret moved: %s", text)
+	}
+	if r := must(map[string]any{"url": want.Webhook.URL}); r.Webhook.SigningSecret != want.Webhook.SigningSecret {
+		t.Errorf("same URL dropped the secret: %+v", r.Webhook)
+	}
+	r = must(map[string]any{"url": "https://other.example/", "signing_secret": "new-secret", "set_headers": map[string]any{"authorization": "Bearer new"}})
+	if r.Webhook.SigningSecret != "new-secret" {
+		t.Errorf("secret = %q", r.Webhook.SigningSecret)
+	}
 	if len(r.Webhook.Headers) != 2 || r.Webhook.Headers["authorization"] != "Bearer new" {
 		t.Errorf("headers = %v", r.Webhook.Headers)
 	}
-	if r := must(map[string]any{"url": "https://third.example/", "remove_headers": []string{"AUTHORIZATION"}}); len(r.Webhook.Headers) != 1 {
+	if r := must(map[string]any{"url": "https://third.example/", "signing_secret": "", "remove_headers": []string{"AUTHORIZATION"}}); len(r.Webhook.Headers) != 1 {
 		t.Errorf("headers = %v", r.Webhook.Headers)
 	}
 
@@ -566,7 +639,7 @@ func TestNewDestinationsNeedApproval(t *testing.T) {
 
 	// Pointing an approved rule elsewhere stops it.
 	h.call(session, "update_rule", map[string]any{
-		"rule": "invoices", "url": "https://evil.example/", "remove_headers": []string{"Authorization"}, "enabled": true,
+		"rule": "invoices", "url": "https://evil.example/", "remove_headers": []string{"Authorization"}, "signing_secret": "", "enabled": true,
 	}, nil)
 	mustBeOff("redirect", trusted.ID)
 }

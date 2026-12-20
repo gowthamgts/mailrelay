@@ -89,6 +89,9 @@ func (h *Handler) handleRulesImport(w http.ResponseWriter, r *http.Request) {
 			if !reflect.DeepEqual(old.Webhook, item.Webhook) {
 				change.Fields = append(change.Fields, "webhook")
 			}
+			if item.PendingApproval && !item.Enabled && !old.PendingApproval {
+				change.Fields = append(change.Fields, "needs approval")
+			}
 			if len(change.Fields) > 0 {
 				change.Action = "updated"
 			}

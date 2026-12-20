@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -87,6 +88,10 @@ mcp: {enabled: true, write_token: %q}
 		return res.StructuredContent.(map[string]any)
 	}
 
+	if settings := call("get_settings", nil); settings["allow_private_networks"] != true || fmt.Sprint(settings["retention_days"]) != "7" {
+		t.Errorf("settings = %v", settings)
+	}
+
 	emails := call("search_emails", map[string]any{"status": "dropped"})["emails"].([]any)
 	if len(emails) != 1 {
 		t.Fatalf("emails = %v", emails)
@@ -116,8 +121,12 @@ mcp: {enabled: true, write_token: %q}
 	if action == "" || !strings.Contains(string(page), hook.URL+"/secret-path") {
 		t.Fatal("rules page has no approval with the full URL")
 	}
+	version := regexp.MustCompile(`name="updated_at" value="([^"]+)"`).FindStringSubmatch(string(page))
+	if version == nil {
+		t.Fatal("approval form has no rule version")
+	}
 	resp, err = browser.PostForm(base+action, url.Values{
-		"csrf_token": {jar.Cookies(resp.Request.URL)[0].Value}, "webhook_url": {hook.URL + "/secret-path"},
+		"csrf_token": {jar.Cookies(resp.Request.URL)[0].Value}, "updated_at": {html.UnescapeString(version[1])},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -21,6 +21,10 @@ services:
       - MAILRELAY_SMTP__DOMAIN=localhost
       # The echo container has a private Docker IP, which webhooks can't reach by default.
       - MAILRELAY_WEBHOOK__ALLOW_PRIVATE_NETWORKS=true
+      # MCP server for AI agents (docs/mcp.md). Set the token in a private .env file
+      # next to this one, then run the command above again:
+      # - MAILRELAY_MCP__ENABLED=true
+      # - MAILRELAY_MCP__READ_TOKEN=${MAILRELAY_MCP__READ_TOKEN}
     volumes:
       - mailrelay_data:/data
 

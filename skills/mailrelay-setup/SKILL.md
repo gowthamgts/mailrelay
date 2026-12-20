@@ -18,6 +18,14 @@ The project docs are the source of truth. Use the local files if you're in a mai
 | `docs/troubleshooting.md` | What each status means, missing mail, failed webhooks |
 | `config.example.yaml` | Every setting |
 
+## Where to start
+
+- **mailrelay's MCP tools are available to you** (`search_emails`, `list_rules` and so on): go to [Using the tools](#using-the-tools). Skip the setup steps, unless the problem is that mail doesn't reach the server.
+- **mailrelay is already running, without MCP tools:** go to step 4 to add a rule, step 5 to find out why something wasn't delivered, or step 6 to connect an agent.
+- **Nothing is installed yet:** start at step 1.
+
+Every command block below works on its own. Shell variables don't carry over between blocks, since many agents run each one in a new shell.
+
 ## 1. Find out what they need
 
 Work out what you can from the request and the machine (`docker info`, existing compose files, whether ports 25, 2525 and 2623 are in use). Ask only for what's still missing:
@@ -142,13 +150,15 @@ Import through the running server, so rules apply immediately. The first call on
 
 ```bash
 BASE=http://localhost:2623
+QUERY='mode=merge' # to apply: mode=merge&apply=true
 JAR=$(mktemp)
 curl -s -c "$JAR" -o /dev/null "$BASE/rules"
-TOKEN=$(awk '$6 == "mailrelay_csrf" {print $7}' "$JAR")
-curl -sS -b "$JAR" -H "X-CSRF-Token: $TOKEN" --data-binary @rules.yaml "$BASE/rules/import?mode=merge"
+CSRF=$(awk '$6 == "mailrelay_csrf" {print $7}' "$JAR")
+curl -sS -b "$JAR" -H "X-CSRF-Token: $CSRF" --data-binary @rules.yaml "$BASE/rules/import?$QUERY"
+rm -f "$JAR"
 ```
 
-It returns each rule as `created`, `updated` or `unchanged`, or an error naming the problem. If that matches what you intended, run the last command again with `?mode=merge&apply=true`.
+It returns each rule as `created`, `updated` or `unchanged`, or an error naming the problem. If that matches what you intended, run the block again with `QUERY='mode=merge&apply=true'`.
 
 Use `merge`, which leaves other rules alone. `replace` deletes every rule missing from the file, so use it only if the user asks, and show them the preview first.
 
@@ -159,8 +169,10 @@ If OIDC login is on, these requests are redirected to the login page. Ask the us
 Send another email that matches the rule, using the command from step 3, then look at the result. Tell the user first if the webhook is a real destination, since the message will show up there.
 
 ```bash
+BASE=http://localhost:2623
 curl -s "$BASE/api/stats"
 ID=$(curl -s "$BASE/" | sed -n "s/.*openModal('\([0-9a-f-]*\)', event).*/\1/p" | head -1)   # newest email
+echo "email: $ID"
 curl -s -H 'HX-Request: true' "$BASE/emails/$ID" | sed 's/<[^>]*>//g' | grep -A20 'Webhook deliveries'
 ```
 
@@ -174,10 +186,16 @@ curl -s -H 'HX-Request: true' "$BASE/emails/$ID" | sed 's/<[^>]*>//g' | grep -A2
 | `failed`, 4xx | Wrong URL, missing auth header, or a payload the service rejects. Read the response body |
 | `rejected` | An auth check is on `enforce` and failed |
 
-After fixing a rule, replay the email instead of sending a new one: click **Replay** in the UI, or
+After fixing a rule, replay the email instead of sending a new one: click **Replay** in the UI, or put the email's ID from above in
 
 ```bash
-curl -s -b "$JAR" -H "X-CSRF-Token: $TOKEN" -X POST -o /dev/null "$BASE/emails/$ID/replay"
+BASE=http://localhost:2623
+ID=<email id>
+JAR=$(mktemp)
+curl -s -c "$JAR" -o /dev/null "$BASE/rules"
+CSRF=$(awk '$6 == "mailrelay_csrf" {print $7}' "$JAR")
+curl -sS --fail -b "$JAR" -H "X-CSRF-Token: $CSRF" -X POST -o /dev/null "$BASE/emails/$ID/replay" && echo replayed
+rm -f "$JAR"
 ```
 
 For a real setup, finish by having the user send an email from their normal mailbox. A test sent from the server proves nothing about DNS or port 25. With Gmail forwarding, Gmail's confirmation email shows up in mailrelay as dropped; the user opens it in the UI to get the code.
@@ -198,40 +216,71 @@ mailrelay can serve its own MCP tools at `/mcp`, so the user's agent can search 
 chmod 600 .env
 ```
 
-Use `MAILRELAY_MCP__WRITE_TOKEN` for a write token. If both are set, they must be different. Then pass them to the container under `environment`, leaving out the one that isn't used, and run `docker compose up -d`:
+Use `MAILRELAY_MCP__WRITE_TOKEN` for a write token. If both are set, they must be different. Then pass them to the container under `environment`, leaving out the one that isn't used. Both compose files have these lines commented out:
 
 ```yaml
       - MAILRELAY_MCP__ENABLED=true
       - MAILRELAY_MCP__READ_TOKEN=${MAILRELAY_MCP__READ_TOKEN}
 ```
 
+Apply it with `docker compose up -d`, or for the local trial `docker compose -f docker-compose.quickstart.yaml up -d`.
+
 With systemd, set `mcp.enabled` and the token in the config file instead, make sure only the `mailrelay` user can read it, and restart the service. mailrelay refuses to start if MCP is on without a token, or with one shorter than 32 characters, so check the logs if it doesn't come back up.
 
-**Check it** before involving an agent. This should list the tools:
+**Check it** before involving an agent. Run this next to `.env`, with `NAME` set to the token you created. It should list the tools:
 
 ```bash
-TOKEN=$(sed -n 's/^MAILRELAY_MCP__READ_TOKEN=//p' .env | tail -1)
+NAME=MAILRELAY_MCP__READ_TOKEN # or MAILRELAY_MCP__WRITE_TOKEN
+TOKEN=$(sed -n "s/^$NAME=//p" .env | tail -1)
+[ -n "$TOKEN" ] || echo "no $NAME in .env"
 printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS --fail-with-body -H @- \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' http://localhost:2623/mcp |
-  grep -o '"name":"[a-z]*_[a-z]*"' | sort -u
+  grep -o '"name":"[a-z_]*"' | sort -u
 ```
 
 A 401 means a wrong token. A 403 about CSRF means MCP isn't on.
 
-**Connect the agent.** This changes the user's agent settings, so get their go-ahead or give them the command. For Claude Code:
+**Connect the agent.** This changes the user's agent settings, so get their go-ahead or give them the command. Never print the token or read `.env` into the chat.
+
+For Claude Code, next to `.env`. The output is dropped because it can include the header:
 
 ```bash
-claude mcp add --transport http mailrelay http://localhost:2623/mcp --header "Authorization: Bearer $TOKEN"
+NAME=MAILRELAY_MCP__READ_TOKEN # or MAILRELAY_MCP__WRITE_TOKEN
+TOKEN=$(sed -n "s/^$NAME=//p" .env | tail -1)
+if [ -z "$TOKEN" ]; then echo "no $NAME in .env"; else
+  claude mcp add --transport http mailrelay http://localhost:2623/mcp --header "Authorization: Bearer $TOKEN" >/dev/null && echo added
+fi
 ```
 
-Other clients need the same URL and header. The tools usually appear only in a new session. For a remote server, use the SSH tunnel from step 2b or HTTPS, never plain HTTP. If a reverse proxy handles login itself, `/mcp` needs an exception there.
+Codex and Cursor read the token from an environment variable. Have the user set `MAILRELAY_MCP_TOKEN` to it in their shell profile and restart the client. For Codex:
 
-**Using the tools.** If mailrelay's tools are already available to you, use them in place of the commands in steps 4 and 5:
+```bash
+codex mcp add mailrelay --url http://localhost:2623/mcp --bearer-token-env-var MAILRELAY_MCP_TOKEN
+```
 
-1. `search_emails` to find a real example, and `get_email` for its contents and deliveries.
+For Cursor, add this to `~/.cursor/mcp.json`, keeping any servers already there:
+
+```json
+{
+  "mcpServers": {
+    "mailrelay": {
+      "url": "http://localhost:2623/mcp",
+      "headers": { "Authorization": "Bearer ${env:MAILRELAY_MCP_TOKEN}" }
+    }
+  }
+}
+```
+
+Other clients need the same URL and an `Authorization: Bearer <token>` header. The tools usually appear only in a new session. For a remote server, use the SSH tunnel from step 2b or HTTPS, never plain HTTP. If a reverse proxy handles login itself, `/mcp` needs an exception there.
+
+### Using the tools
+
+If mailrelay's tools are already available to you, use them in place of the commands in steps 4 and 5. The fields, operators, patterns and templates are the ones described in step 4.
+
+1. `search_emails` to find a real example, and `get_email` for its contents and deliveries. If the text part is only a stub, ask for `body_format: html`. `get_settings` shows the auth checks, retries and retention behind a rejection or a delivery that gave up.
 2. `test_rule` with draft conditions and a template against that email, until it matches and the payload looks right.
-3. `create_rule` or `update_rule`. To send to a webhook the user already has, pass `same_webhook_as` with the name of a rule that uses it. Only use other URLs if the user gave them to you. Leave out fields you aren't changing: values shown as `[hidden]` are credentials and can't be sent back.
+3. `create_rule` or `update_rule`. To send to a webhook the user already has, pass `same_webhook_as` with the name of a rule that uses it. Only use other URLs if the user gave them to you. Leave out fields you aren't changing: values shown as `[hidden]` are credentials and can't be sent back. Saved headers and signing secrets don't follow a rule to a new `url`; give them again or remove them.
 4. If the result has `needs_approval`, the rule is off. Ask the user to check the URL and click **Approve and enable** on the Rules page, then wait. Don't approve it yourself through the web UI, its HTTP endpoints or a rules import: the approval exists so that a person confirms where their mail goes.
 5. `replay_email`, then `get_email` to see what the webhook replied. This makes real requests to every matching rule, so tell the user first.
 

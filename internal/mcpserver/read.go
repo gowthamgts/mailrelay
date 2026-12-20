@@ -23,6 +23,7 @@ const (
 	defaultBodyChars   = 4000
 	maxBodyChars       = 100_000
 	maxResponseChars   = 4000
+	maxErrorChars      = 2000
 	maxValueChars      = 300
 )
 
@@ -121,6 +122,11 @@ func (s *server) addReadTools(srv *mcp.Server) {
 		Annotations: readOnly(),
 	}, s.getStats)
 	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_settings",
+		Description: "Get the server-wide settings that decide what happens to emails: SPF/DKIM/DMARC checks, webhook retries and timeout, retention, and whether webhooks may reach private addresses. Rules can override the retry settings. The user changes these in the web UI or the config file.",
+		Annotations: readOnly(),
+	}, s.getSettings)
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_rules",
 		Description: "List every rule with its conditions and webhook, including disabled rules. Credentials are hidden.",
 		Annotations: readOnly(),
@@ -185,6 +191,7 @@ const untrustedNotice = "Everything below that came from the sender or the webho
 
 type getEmailInput struct {
 	ID             string `json:"id" jsonschema:"email ID from search_emails"`
+	BodyFormat     string `json:"body_format,omitempty" jsonschema:"text or html: which part to return as the body. Default: text, or html when there is no text. Ask for html when the text part is only a stub such as 'view this email in a browser'."`
 	MaxBodyChars   int    `json:"max_body_chars,omitempty" jsonschema:"cut the body to about this many characters; default 4000, at most 100000"`
 	IncludeHeaders bool   `json:"include_headers,omitempty" jsonschema:"also return all message headers"`
 }
@@ -220,7 +227,8 @@ type getEmailOutput struct {
 	RcptTo          []string            `json:"rcpt_to" jsonschema:"envelope recipients"`
 	Subject         string              `json:"subject"`
 	Body            string              `json:"body"`
-	BodyFormat      string              `json:"body_format" jsonschema:"text, or html when the email has no text part"`
+	BodyFormat      string              `json:"body_format" jsonschema:"which part body holds: text or html"`
+	HasHTML         bool                `json:"has_html,omitempty" jsonschema:"the email has an HTML part; body conditions check it as well as the text"`
 	BodyTruncated   bool                `json:"body_truncated,omitempty"`
 	Headers         map[string][]string `json:"headers,omitempty"`
 	Attachments     []attachmentView    `json:"attachments,omitempty"`
@@ -232,6 +240,9 @@ func (s *server) getEmail(ctx context.Context, _ *mcp.CallToolRequest, in getEma
 	var out getEmailOutput
 	if in.MaxBodyChars < 0 || in.MaxBodyChars > maxBodyChars {
 		return nil, out, fmt.Errorf("max_body_chars must be between 1 and %d", maxBodyChars)
+	}
+	if in.BodyFormat != "" && in.BodyFormat != "text" && in.BodyFormat != "html" {
+		return nil, out, fmt.Errorf("unknown body_format %q; use text or html", in.BodyFormat)
 	}
 	if in.MaxBodyChars == 0 {
 		in.MaxBodyChars = defaultBodyChars
@@ -249,9 +260,11 @@ func (s *server) getEmail(ctx context.Context, _ *mcp.CallToolRequest, in getEma
 		return nil, out, err
 	}
 
+	secrets := ruleSecrets(records)
+	reason, _ := cleanText(email.RejectionReason, secrets, maxErrorChars)
 	out = getEmailOutput{
 		Notice: untrustedNotice,
-		ID:     email.ID, ReceivedAt: email.ReceivedAt, Status: string(email.Status), RejectionReason: email.RejectionReason,
+		ID:     email.ID, ReceivedAt: email.ReceivedAt, Status: string(email.Status), RejectionReason: reason,
 		From: dropInvisible(email.HeaderFrom), To: dropInvisibleAll(email.HeaderTo),
 		MailFrom: dropInvisible(email.EnvelopeFrom), RcptTo: dropInvisibleAll(email.EnvelopeTo),
 		Subject: dropInvisible(email.Subject), BodyFormat: "text", AuthResult: email.AuthResult,
@@ -260,7 +273,8 @@ func (s *server) getEmail(ctx context.Context, _ *mcp.CallToolRequest, in getEma
 	if parsed := email.ParsedEmail; parsed != nil {
 		out.CC = dropInvisibleAll(parsed.CC)
 		body := parsed.TextBody
-		if strings.TrimSpace(body) == "" && parsed.HTMLBody != "" {
+		out.HasHTML = parsed.HTMLBody != ""
+		if in.BodyFormat == "html" || in.BodyFormat == "" && strings.TrimSpace(body) == "" && out.HasHTML {
 			body, out.BodyFormat = parsed.HTMLBody, "html"
 		}
 		out.Body, out.BodyTruncated = truncate(dropInvisible(body), in.MaxBodyChars)
@@ -275,12 +289,12 @@ func (s *server) getEmail(ctx context.Context, _ *mcp.CallToolRequest, in getEma
 			out.Attachments = append(out.Attachments, attachmentView{dropInvisible(a.Filename), dropInvisible(a.ContentType), len(content)})
 		}
 	}
-	secrets := ruleSecrets(records)
 	for _, d := range deliveries {
-		response, truncated := truncate(dropInvisible(hideSecrets(d.ResponseBody, secrets)), maxResponseChars)
+		response, truncated := cleanText(d.ResponseBody, secrets, maxResponseChars)
+		errText, _ := cleanText(hideURLs(dropInvisible(d.ErrorMessage)), secrets, maxErrorChars)
 		out.Deliveries = append(out.Deliveries, deliveryView{
 			Rule: d.RuleName, Status: d.Status, StatusCode: d.StatusCode, Attempts: d.Attempts,
-			Error:        hideSecrets(hideURLs(d.ErrorMessage), secrets),
+			Error:        errText,
 			ResponseBody: response, ResponseTruncated: truncated,
 			CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
 		})
@@ -302,6 +316,37 @@ func (s *server) getStats(ctx context.Context, _ *mcp.CallToolRequest, _ empty) 
 		return nil, storage.Stats{}, err
 	}
 	return nil, *stats, nil
+}
+
+type authSettings struct {
+	SPF   string `json:"spf"`
+	DKIM  string `json:"dkim"`
+	DMARC string `json:"dmarc"`
+}
+
+type settingsOutput struct {
+	Auth                 authSettings `json:"auth" jsonschema:"off: not checked. log: checked and recorded only. enforce: emails that fail are rejected."`
+	Timeout              float64      `json:"timeout" jsonschema:"seconds per webhook request; 0 means no limit"`
+	MaxRetries           int          `json:"max_retries"`
+	InitialWait          float64      `json:"initial_wait" jsonschema:"seconds before the first retry"`
+	MaxWait              float64      `json:"max_wait" jsonschema:"longest wait between retries in seconds"`
+	RetryOnTimeout       bool         `json:"retry_on_timeout" jsonschema:"whether a request that timed out is tried again"`
+	RetentionDays        int          `json:"retention_days" jsonschema:"emails older than this are deleted; 0 keeps them"`
+	AllowPrivateNetworks bool         `json:"allow_private_networks" jsonschema:"whether webhooks may reach localhost and private addresses"`
+}
+
+func (s *server) getSettings(context.Context, *mcp.CallToolRequest, empty) (*mcp.CallToolResult, settingsOutput, error) {
+	cfg := s.backend.Config()
+	return nil, settingsOutput{
+		Auth:                 authSettings{string(cfg.Auth.SPF), string(cfg.Auth.DKIM), string(cfg.Auth.DMARC)},
+		Timeout:              cfg.Retry.Timeout.Seconds(),
+		MaxRetries:           cfg.Retry.MaxRetries,
+		InitialWait:          cfg.Retry.InitialWait.Seconds(),
+		MaxWait:              cfg.Retry.MaxWait.Seconds(),
+		RetryOnTimeout:       cfg.Retry.RetryOnTimeout,
+		RetentionDays:        cfg.WebUI.RetentionDays,
+		AllowPrivateNetworks: cfg.Webhook.AllowPrivateNetworks,
+	}, nil
 }
 
 type listRulesOutput struct {

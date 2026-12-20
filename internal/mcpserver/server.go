@@ -16,13 +16,16 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// maxRequestBytes is far more than any tool call needs.
+const maxRequestBytes = 1 << 20
+
 // Path is where the MCP endpoint is served.
 const Path = "/mcp"
 
 const instructions = `mailrelay receives email over SMTP and sends it to webhooks according to rules.
 
 - Every enabled rule that matches an email fires, not just the first one. An email no rule matches is "dropped": stored, but sent nowhere.
-- To find out why an email was not delivered, use get_email for its status and deliveries, then test_rule to see which condition failed.
+- To find out why an email was not delivered, use get_email for its status and deliveries, then test_rule to see which condition failed. get_settings shows the auth checks, retries and retention that apply to every email.
 - Before creating or changing a rule, try it with test_rule on a stored email. After changing one, replay_email sends a stored email through the current rules again. That makes real webhook requests, and repeats any that already succeeded.
 - For text anywhere in a subject or body, use the operator "contains". In globs, * does not match "/".
 - For forwarded mail, "from" and "to" are the original header addresses, while "mail_from" and "rcpt_to" are the forwarder's envelope addresses.
@@ -39,6 +42,9 @@ type Backend interface {
 	// Replay runs a stored email through the current rules again and returns
 	// the names of those that matched.
 	Replay(ctx context.Context, id string) ([]string, error)
+	// Config returns a copy of the current configuration. It contains secrets,
+	// so tools must pick the fields they return.
+	Config() models.AppConfig
 }
 
 type server struct {
@@ -89,7 +95,9 @@ func streamable(srv *mcp.Server) http.Handler {
 			// No sessions, so one can't outlive or be shared beyond its token.
 			Stateless:    true,
 			JSONResponse: true,
-			Logger:       slog.Default(),
+
+			MaxRequestBodyBytes: maxRequestBytes,
+			Logger:              slog.Default(),
 			// This would refuse requests from a reverse proxy on the same host,
 			// which keep their public Host header. It guards against DNS
 			// rebinding, where the attacker wouldn't have a token.
@@ -126,8 +134,11 @@ func (h *authHandler) authorize(header string) http.Handler {
 	if !ok || !strings.EqualFold(scheme, "Bearer") {
 		return nil
 	}
+	if token = strings.TrimSpace(token); token == "" {
+		return nil
+	}
 	// Comparing hashes takes the same time whatever the token's length.
-	hash := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	hash := sha256.Sum256([]byte(token))
 	var next http.Handler
 	for _, g := range h.grants {
 		if subtle.ConstantTimeCompare(hash[:], g.tokenHash[:]) == 1 {
