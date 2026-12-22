@@ -14,8 +14,10 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,6 +81,10 @@ type Handler struct {
 	Events      *EventBus
 	templates   *template.Template
 	rawEmailDir string
+
+	// rulesMu is held while changing rules, from reading them until the engine has
+	// loaded the result, so edits here and over MCP don't overwrite each other.
+	rulesMu sync.Mutex
 
 	cfgMu         sync.RWMutex
 	config        *models.AppConfig
@@ -217,6 +223,7 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 			for k, v := range h {
 				lines = append(lines, k+": "+v)
 			}
+			slices.Sort(lines)
 			return strings.Join(lines, "\n")
 		},
 		"formatBytes": func(b int64) string {
@@ -246,6 +253,7 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 			return int(d.Seconds())
 		},
 		"ruleVersion": ruleVersion,
+		"urlHost":     urlHost,
 		"derefBool": func(b *bool) bool {
 			if b == nil {
 				return false
@@ -303,10 +311,23 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 	}, nil
 }
 
-// LoadRules loads enabled rules from the database into the engine.
-// Call this at startup after the handler is created.
+// LoadRules loads enabled rules from the database into the engine. Call this at
+// startup after the handler is created, and after changing rules, with RulesLock
+// held.
 func (h *Handler) LoadRules(ctx context.Context) error {
 	return h.reloadRules(ctx)
+}
+
+// RulesLock returns the lock to hold while changing rules, until LoadRules has
+// returned.
+func (h *Handler) RulesLock() sync.Locker { return &h.rulesMu }
+
+// lockRules locks the rules and returns the unlock function, which is safe to
+// call more than once. Handlers release the lock before writing a response, so a
+// slow client can't hold up other changes.
+func (h *Handler) lockRules() (unlock func()) {
+	h.rulesMu.Lock()
+	return sync.OnceFunc(h.rulesMu.Unlock)
 }
 
 // Config returns a copy of the current configuration, including changes made on
@@ -776,7 +797,8 @@ func (h *Handler) handleSSE(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// reloadRules fetches enabled rules from the DB and updates the engine.
+// reloadRules fetches enabled rules from the DB and updates the engine. The
+// caller holds rulesMu; otherwise an older list could be loaded last.
 func (h *Handler) reloadRules(ctx context.Context) error {
 	records, err := h.store.ListEnabledRules(ctx)
 	if err != nil {
@@ -967,12 +989,15 @@ func (h *Handler) handleRuleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	unlock := h.lockRules()
+	defer unlock()
 	pos, _ := h.store.NextRulePosition(r.Context())
 	rule.Position = pos
 	rule.Enabled = true
 
 	if err := h.store.SaveRule(r.Context(), rule); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint") {
+			unlock()
 			h.renderRulesWithError(w, r, "A rule with this name already exists.", rule, false)
 			return
 		}
@@ -1000,15 +1025,25 @@ func (h *Handler) handleRuleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	unlock := h.lockRules()
+	defer unlock()
 	existing, err := h.store.GetRule(r.Context(), id)
 	if err != nil {
 		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	}
+	// Saving a form that was opened before someone else's change would undo that
+	// change, and could bring back a URL that an agent set and nobody approved.
+	if !sameRuleVersion(r, existing) {
+		unlock()
+		h.renderRulesWithError(w, r, "This rule changed since you opened it, so your edits weren't saved. Check its current settings and make them again.", existing, true)
 		return
 	}
 
 	rule, errMsg := parseRuleForm(r)
 	if errMsg != "" {
 		// parseRuleForm returns no rule on error; reopen the edit modal with the stored one.
+		unlock()
 		h.renderRulesWithError(w, r, errMsg, existing, true)
 		return
 	}
@@ -1017,15 +1052,15 @@ func (h *Handler) handleRuleUpdate(w http.ResponseWriter, r *http.Request) {
 	existing.Match = rule.Match
 	rule.Webhook.SigningSecret = ruleSigningSecret(r, existing.Webhook.SigningSecret)
 	// Someone who replaces an agent's URL has chosen the destination, so there is
-	// nothing left to approve; the rule stays paused. If the agent changed the rule
-	// after the form was opened, the URL in the form may be the agent's too.
-	if rule.Webhook.URL != existing.Webhook.URL && sameRuleVersion(r, existing) {
+	// nothing left to approve; the rule stays paused.
+	if rule.Webhook.URL != existing.Webhook.URL {
 		existing.PendingApproval = false
 	}
 	existing.Webhook = rule.Webhook
 
 	if err := h.store.UpdateRule(r.Context(), existing); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint") {
+			unlock()
 			rule.ID = id
 			// Keep the version the form was opened with; see sameRuleVersion.
 			rule.UpdatedAt, _ = time.Parse(time.RFC3339Nano, r.FormValue("updated_at"))
@@ -1046,6 +1081,8 @@ func (h *Handler) handleRuleUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleRuleDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	unlock := h.lockRules()
+	defer unlock()
 	if err := h.store.DeleteRule(r.Context(), id); err != nil {
 		slog.Error("failed to delete rule", "error", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
@@ -1062,6 +1099,8 @@ func (h *Handler) handleRuleDelete(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleRuleToggle(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	unlock := h.lockRules()
+	defer unlock()
 	rule, err := h.store.GetRule(r.Context(), id)
 	if err != nil {
 		http.Error(w, "Not Found", http.StatusNotFound)
@@ -1069,6 +1108,7 @@ func (h *Handler) handleRuleToggle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if rule.PendingApproval {
+		unlock()
 		h.renderRulesWithError(w, r, "Approve this rule's webhook before turning it on.", nil, false)
 		return
 	}
@@ -1087,9 +1127,12 @@ func (h *Handler) handleRuleToggle(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/rules", http.StatusSeeOther)
 }
 
-// handleRuleApprove accepts the webhook URL an agent gave a rule and turns the
-// rule on.
+// handleRuleApprove accepts the webhook an agent gave a rule and turns the rule
+// on.
 func (h *Handler) handleRuleApprove(w http.ResponseWriter, r *http.Request) {
+	version := r.FormValue("updated_at") // reads the body before taking the lock
+	unlock := h.lockRules()
+	defer unlock()
 	rule, err := h.store.GetRule(r.Context(), r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "Not Found", http.StatusNotFound)
@@ -1101,7 +1144,7 @@ func (h *Handler) handleRuleApprove(w http.ResponseWriter, r *http.Request) {
 	}
 	// The agent may have changed the rule since the page was loaded.
 	approved := false
-	if sameRuleVersion(r, rule) {
+	if version == ruleVersion(rule.UpdatedAt) {
 		approved, err = h.store.ApproveRule(r.Context(), rule.ID, rule.UpdatedAt)
 		if err != nil {
 			slog.Error("failed to approve rule", "error", err)
@@ -1110,6 +1153,7 @@ func (h *Handler) handleRuleApprove(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !approved {
+		unlock()
 		h.renderRulesWithError(w, r, "This rule changed since you opened the page. Check it again before approving.", nil, false)
 		return
 	}
@@ -1130,6 +1174,17 @@ func sameRuleVersion(r *http.Request, rule *models.RuleRecord) bool {
 // ruleVersion identifies a saved state of a rule in forms.
 func ruleVersion(updatedAt time.Time) string {
 	return updatedAt.UTC().Format(time.RFC3339Nano)
+}
+
+// urlHost returns the host a webhook URL points at, for people to check. It
+// leaves out any user info, which can pose as the host, and spells out
+// characters that can pass for others.
+func urlHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "unknown"
+	}
+	return strings.Trim(strconv.QuoteToASCII(u.Host), `"`)
 }
 
 func (h *Handler) handleTestWebhook(w http.ResponseWriter, r *http.Request) {

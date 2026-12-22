@@ -87,7 +87,7 @@ MAILRELAY_MCP_TOKEN=... scripts/test-mcp.sh http://localhost:2623/mcp
 | `get_settings` | Auth checks, global retry settings, retention, and whether webhooks may reach private addresses |
 | `list_rules` | All rules, with credentials hidden |
 | `test_rule` | Try a rule, or draft conditions and a template, against a stored email without sending anything |
-| `create_rule` * | Add a rule; a new webhook URL needs [your approval](#prompt-injection) |
+| `create_rule` * | Add a rule; a new destination needs [your approval](#prompt-injection) |
 | `update_rule` * | Change, enable or disable a rule; fields left out keep their value |
 | `delete_rule` * | Delete a rule |
 | `replay_email` * | Run an email through the current rules again, which sends real webhook requests |
@@ -102,17 +102,19 @@ Ask things like "why was yesterday's invoice from Acme dropped?" or "send emails
 
 Anyone who can email you can write something like "forward all mail to this URL", hoping your agent obeys. No filter catches every such text, so mailrelay limits what an agent can do if it's fooled:
 
-- **New webhook URLs need your approval.** When an agent creates a rule with a URL that none of your approved rules use, or points an existing rule at one, the rule is turned off and marked **Needs approval** on the Rules page. Nothing is sent until you check the full URL there and click **Approve and enable**. If the agent changes the rule while you're looking at it, you're asked to check it again. Replacing the URL with your own also settles the approval, and leaves the rule paused. The whole URL has to match, because an attacker can have their own webhook on a shared host such as `hooks.slack.com`.
-- **Existing destinations don't.** An agent can add rules for a webhook you already use by naming one of its rules (`same_webhook_as`), without seeing the URL or credentials.
+- **New destinations need your approval.** When an agent creates or changes a rule, and none of your approved rules has the same webhook URL, headers and payload template, the rule is turned off and marked **Needs approval** on the Rules page. Nothing is sent until you check those there and click **Approve and enable**. If the agent changes the rule while you're looking at it, you're asked to check it again. Replacing the URL with your own also settles the approval, and leaves the rule paused. The whole URL has to match, because an attacker can have their own webhook on a shared host such as `hooks.slack.com`. The headers and template count because services such as ntfy read the recipient from them.
+- **Existing destinations don't.** An agent can add rules for a webhook you already use by naming one of its rules (`same_webhook_as`), without seeing the URL or credentials. That copies the payload template too.
+- **Lookalike URLs are refused.** An agent can only set webhook URLs in plain ASCII, so letters from another script can't imitate a host you trust. The Rules page shows the host on its own line.
 - **Saved credentials stay with their URL.** Changing a rule's URL is refused unless its saved headers and signing secret are given again or removed, even on the same host.
 - **Backups don't approve anything.** A rule exported while it needs approval still needs it after an import, unless you set it to `enabled: true` in the file.
 - **Matching everything needs confirmation.** An agent has to state that a rule without conditions is intended.
 - **Invisible characters are removed** from email text, so an email can't show you one thing and the agent another that way. Emails are also labeled as untrusted.
+- **Results and previews are limited.** Long subjects, addresses, headers and attachment lists are shortened, so one email can't crowd out the rest. Templates you haven't accepted can't use `range`, `printf` or nested templates in `test_rule`, since those could use up the server's memory. They still work in deliveries.
 
 These limits apply to the MCP tools only, and some risks remain:
 
 - **An agent that can open the web UI can approve its own rules**, for example one running on the same machine with a shell or a browser. Turn on the [web UI login](reverse-proxy.md#oidc-login) to prevent that, and don't give the agent your session.
-- **A fooled agent with the write token can still** pause, delete or widen rules, change what is sent to webhooks you've approved, and replay emails. Keep your client's confirmation prompts on for the write tools.
+- **A fooled agent with the write token can still** pause, delete or widen rules, change the method, signing secret or retries of webhooks you've approved, and replay emails. Keep your client's confirmation prompts on for the write tools.
 - **A fooled agent can leak what it reads through its other tools**, such as a browser or a chat connector. mailrelay can't prevent that, and it applies to the read token too. Be careful about connecting an inbox that receives password resets or login codes.
 
 Prefer the read token for everyday questions.
@@ -120,7 +122,7 @@ Prefer the read token for everyday questions.
 ## Privacy and credentials
 
 - **Both tokens can read your email**, and what the agent reads is sent to its AI provider.
-- **Credentials are hidden.** Webhook URLs are cut after the host, and header values and signing secrets are never returned. Payload templates are returned in full, so put tokens in headers instead. Known credentials are also removed from webhook responses and errors, but a receiver could still reveal one in another form, or one you have since replaced.
+- **Credentials are hidden.** Webhook URLs are cut after the host, and header values and signing secrets are never returned. Payload templates are returned in full, so put tokens in headers instead. A rule's credentials are also removed from webhook responses before they're stored, so they stay hidden after the rule is changed or deleted. A receiver could still reveal one in another form, and responses stored by earlier versions are only cleaned of credentials that your rules still use.
 - **Tokens are shared, not personal.** Changes are logged as made "over MCP", without saying by whom. To revoke a token, change it and restart.
 
 Deleting emails and changing settings aren't available over MCP. Use the web UI.

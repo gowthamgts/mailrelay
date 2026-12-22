@@ -21,14 +21,3 @@ func dropInvisible(s string) string {
 		return r
 	}, s)
 }
-
-func dropInvisibleAll(values []string) []string {
-	if values == nil {
-		return nil
-	}
-	out := make([]string, len(values))
-	for i, v := range values {
-		out[i] = dropInvisible(v)
-	}
-	return out
-}

@@ -83,4 +83,4 @@ webui:
 mcp:
   enabled: false # MAILRELAY_MCP__ENABLED (needs at least one token below, and webui.enabled)
   read_token: "" # MAILRELAY_MCP__READ_TOKEN (read emails, deliveries and rules; min 32 characters)
-  write_token: "" # MAILRELAY_MCP__WRITE_TOKEN (the above, plus change rules and replay emails; new webhook URLs need approval in the web UI)
+  write_token: "" # MAILRELAY_MCP__WRITE_TOKEN (the above, plus change rules and replay emails; new webhook URLs, headers and templates need approval in the web UI)

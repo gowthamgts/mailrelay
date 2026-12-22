@@ -148,6 +148,8 @@ URL: `https://ntfy.sh/` (or your own server). Add `Authorization: Bearer <token>
 {"topic": "mail-alerts", "title": {{ .Subject }}, "message": {{ .TextBody | default .HTMLBody }}}
 ```
 
+The topic in the template decides who gets the email, so check it as carefully as the URL when you [approve a rule made by an agent](mcp.md#prompt-injection).
+
 ### Discord
 
 URL: the channel's webhook URL (Channel settings → Integrations → Webhooks).
@@ -183,5 +185,5 @@ Paperless's upload endpoint wants a multipart file upload, which mailrelay can't
 ## Testing
 
 - The **Test** button in the rule editor checks that the URL is reachable.
-- **Replay** on any email runs it through the current rules again, and the email's detail view shows each response body.
+- **Replay** on any email runs it through the current rules again, and the email's detail view shows each response body. If the receiver sends the rule's credentials back, they're stored as `[hidden]`.
 - Private and internal addresses (localhost, your LAN, Docker networks, Tailscale) are blocked unless `webhook.allow_private_networks` is on. A blocked request fails right away, without retries, and its error names the setting.

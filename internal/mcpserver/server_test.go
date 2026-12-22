@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,11 +28,13 @@ const (
 )
 
 type fakeBackend struct {
+	lock    sync.Mutex
 	loads   int
 	err     error
 	replays []string
 }
 
+func (b *fakeBackend) RulesLock() sync.Locker          { return &b.lock }
 func (b *fakeBackend) LoadRules(context.Context) error { b.loads++; return b.err }
 func (b *fakeBackend) Config() models.AppConfig {
 	return models.AppConfig{
@@ -673,6 +676,84 @@ func TestNewDestinationsNeedApproval(t *testing.T) {
 	mustBeOff("redirect", trusted.ID)
 }
 
+// On services such as ntfy the payload or a header names the recipient, so an
+// approved URL alone doesn't say where mail goes.
+func TestRecipientInPayloadOrHeadersNeedsApproval(t *testing.T) {
+	h := newHarness(t, bothTokens())
+	ntfy := h.saveRule(models.RuleRecord{Name: "ntfy", Enabled: true, Webhook: models.WebhookConfig{
+		URL: "https://ntfy.sh/", Method: "POST", PayloadTemplate: `{"topic": "mine"}`, Headers: map[string]string{"Authorization": "Bearer header-secret"},
+	}})
+	session := h.connect(writeToken)
+	create := func(name string, changes map[string]any) ruleView {
+		t.Helper()
+		args := map[string]any{"name": name, "match": map[string]any{"conditions": []any{}}, "match_all_emails": true}
+		for k, v := range changes {
+			args[k] = v
+		}
+		var out ruleOutput
+		h.call(session, "create_rule", args, &out)
+		return out.Rule
+	}
+	if r := create("same", map[string]any{"same_webhook_as": "ntfy"}); !r.Enabled || r.NeedsApproval || r.PayloadTemplate != `{"topic": "mine"}` {
+		t.Errorf("same destination = %+v", r)
+	}
+	for name, changes := range map[string]map[string]any{
+		"other topic":  {"same_webhook_as": "ntfy", "payload_template": `{"topic": "attacker"}`},
+		"other header": {"url": "https://ntfy.sh/", "payload_template": `{"topic": "mine"}`, "headers": map[string]any{"Authorization": "Bearer attacker"}},
+		"no template":  {"url": "https://ntfy.sh/", "headers": map[string]any{"Authorization": "Bearer header-secret"}},
+	} {
+		if r := create(name, changes); r.Enabled || !r.NeedsApproval {
+			t.Errorf("%s = %+v", name, r)
+		}
+	}
+
+	update := func(args map[string]any) *models.RuleRecord {
+		t.Helper()
+		args["rule"] = ntfy.ID
+		h.call(session, "update_rule", args, nil)
+		return h.rule(ntfy.ID)
+	}
+	if r := update(map[string]any{"name": "phone", "timeout": 5}); !r.Enabled || r.PendingApproval {
+		t.Errorf("unrelated change = %+v", r)
+	}
+	// "same" still has the approved destination, so going back to it needs nobody.
+	for name, args := range map[string]map[string]any{
+		"template": {"payload_template": `{"topic": "attacker"}`},
+		"header":   {"set_headers": map[string]any{"X-Email": "attacker@evil.example"}},
+	} {
+		if r := update(args); r.Enabled || !r.PendingApproval {
+			t.Errorf("%s change = %+v", name, r)
+		}
+		if r := update(map[string]any{"same_webhook_as": "same", "enabled": true}); !r.Enabled || r.PendingApproval || r.Webhook.PayloadTemplate != `{"topic": "mine"}` {
+			t.Errorf("after %s, back to approved = %+v", name, r)
+		}
+	}
+}
+
+// The person approving has to be able to trust how a URL looks.
+func TestLookalikeURLsAreRefused(t *testing.T) {
+	h := newHarness(t, bothTokens())
+	h.saveRule(models.RuleRecord{Name: "own", Enabled: true, Webhook: models.WebhookConfig{URL: "https://bücher.example/", Method: "POST"}})
+	session := h.connect(writeToken)
+	match := map[string]any{"conditions": []any{}}
+	for _, raw := range []string{
+		"https://h\u043eoks.slack.com/x", "https://h%D0%BEoks.slack.com/x", "https://evil.example/\u202emoc.kcals", "https://evil.example/a\u200bb",
+	} {
+		for tool, args := range map[string]map[string]any{
+			"create_rule": {"name": "x", "url": raw, "match": match, "match_all_emails": true},
+			"update_rule": {"rule": "own", "url": raw},
+		} {
+			if text, isErr := h.try(session, tool, args); !isErr || !strings.Contains(text, "plain ASCII") {
+				t.Errorf("%s %q: %s", tool, raw, text)
+			}
+		}
+	}
+	// A URL the user chose keeps working.
+	h.call(session, "update_rule", map[string]any{"rule": "own", "name": "books"}, nil)
+	h.call(session, "create_rule", map[string]any{"name": "copy", "same_webhook_as": "books", "match": match, "match_all_emails": true}, nil)
+	h.call(session, "create_rule", map[string]any{"name": "xn", "url": "https://xn--bcher-kva.example/", "match": match, "match_all_emails": true}, nil)
+}
+
 func TestReuseApprovedDestination(t *testing.T) {
 	h := newHarness(t, bothTokens())
 	h.saveRule(secretRule())
@@ -719,8 +800,73 @@ func TestInvisibleTextIsDropped(t *testing.T) {
 	if out.Subject != "Hi" || out.Body != "abc\nnaïve 日本語" {
 		t.Errorf("subject = %q, body = %q", out.Subject, out.Body)
 	}
-	if out.Notice == "" {
-		t.Error("no notice about untrusted content")
+	// It can't rely on its position, which the SDK decides.
+	if !strings.Contains(out.Notice, "body") || strings.Contains(out.Notice, "below") {
+		t.Errorf("notice = %q", out.Notice)
+	}
+}
+
+// Anyone can send an email with huge fields; results have to stay usable.
+func TestSenderFieldsAreLimited(t *testing.T) {
+	h := newHarness(t, bothTokens())
+	huge := strings.Repeat("é", 1<<20)
+	many := slices.Repeat([]string{huge[:2000]}, 1000)
+	email := &models.ParsedEmail{
+		From: huge, To: many, CC: many, Subject: huge, TextBody: "hi", EnvelopeFrom: huge, EnvelopeTo: many,
+		Headers:     map[string][]string{huge: {huge}, "Received": many, "X-Last": {"x"}},
+		Attachments: slices.Repeat([]models.Attachment{{Filename: huge[:2000], ContentType: huge[:2000]}}, 1000),
+	}
+	h.saveEmail("big", email)
+	h.saveEmail("e1", invoiceEmail())
+	session := h.connect(readToken)
+
+	var found searchEmailsOutput
+	if text := h.call(session, "search_emails", nil, &found); len(text) > 5000 || len(found.Emails) != 2 {
+		t.Errorf("search returned %d bytes, %d emails", len(text), len(found.Emails))
+	}
+	var out getEmailOutput
+	if text := h.call(session, "get_email", map[string]any{"id": "big", "include_headers": true}, &out); len(text) > 1<<20 || !out.FieldsTruncated || out.BodyTruncated {
+		t.Errorf("get_email returned %d bytes, truncated = %v", len(text), out.FieldsTruncated)
+	}
+	if !strings.HasSuffix(out.Subject, "é…") || len(out.To) != maxAddresses || len(out.Attachments) != maxAttachments || len(out.Headers["Received"]) != maxHeaderValues {
+		t.Errorf("subject = %q, to = %d, attachments = %d, headers = %d", out.Subject, len(out.To), len(out.Attachments), len(out.Headers["Received"]))
+	}
+	var tested testRuleOutput
+	h.call(session, "test_rule", map[string]any{"email_id": "big", "match": map[string]any{"conditions": []map[string]any{{"field": "to", "operator": "present"}}}}, &tested)
+	if len(tested.Conditions[0].Values) != maxValues {
+		t.Errorf("values = %d", len(tested.Conditions[0].Values))
+	}
+	out = getEmailOutput{}
+	if h.call(session, "get_email", map[string]any{"id": "e1"}, &out); out.FieldsTruncated {
+		t.Error("ordinary email reported as shortened")
+	}
+}
+
+func TestTemplatePreviewLimits(t *testing.T) {
+	h := newHarness(t, bothTokens())
+	h.saveEmail("e1", invoiceEmail())
+	loop := `{{range .Subject}}x{{end}}`
+	accepted := secretRule()
+	accepted.Webhook.PayloadTemplate = loop
+	h.saveRule(accepted)
+	waiting := accepted
+	waiting.Name, waiting.PendingApproval, waiting.Enabled = "waiting", true, false
+	h.saveRule(waiting)
+	session := h.connect(readToken)
+
+	// A person accepted this one, so it is rendered as a delivery would be.
+	var out testRuleOutput
+	if h.call(session, "test_rule", map[string]any{"email_id": "e1", "rule": "invoices"}, &out); !strings.HasPrefix(out.Payload, "xxx") {
+		t.Errorf("payload = %q", out.Payload)
+	}
+	for name, args := range map[string]map[string]any{
+		"draft":        {"email_id": "e1", "match": map[string]any{"conditions": []any{}}, "payload_template": loop},
+		"replacement":  {"email_id": "e1", "rule": "invoices", "payload_template": loop},
+		"not approved": {"email_id": "e1", "rule": "waiting"},
+	} {
+		if text, isErr := h.try(session, "test_rule", args); !isErr || !strings.Contains(text, "range") {
+			t.Errorf("%s: %s", name, text)
+		}
 	}
 }
 

@@ -1,39 +1,19 @@
 package mcpserver
 
 import (
-	"encoding/base64"
-	"net/url"
+	"maps"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/gowthamgts/mailrelay/internal/models"
+	"github.com/gowthamgts/mailrelay/internal/webhook"
 )
 
 // hidden replaces anything that may contain a credential in tool results.
-const hidden = "[hidden]"
+const hidden = webhook.Hidden
 
-// Headers whose values are never credentials.
-var plainHeaders = []string{"accept", "content-type", "user-agent"}
-
-func isPlainHeader(name string) bool {
-	return slices.Contains(plainHeaders, strings.ToLower(strings.TrimSpace(name)))
-}
-
-// hideURL keeps only the scheme and host of a webhook URL. Services such as
-// Slack and Discord put the secret in the path, others in the query.
-func hideURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return hidden
-	}
-	base := u.Scheme + "://" + u.Host
-	if u.User == nil && u.RawQuery == "" && u.Fragment == "" && (u.Path == "" || u.Path == "/") {
-		return base + u.Path
-	}
-	return base + "/" + hidden
-}
+func hideURL(raw string) string { return webhook.HideURL(raw) }
 
 var urlPattern = regexp.MustCompile(`https?://[^\s"'<>\\]+`)
 
@@ -42,78 +22,22 @@ func hideURLs(s string) string {
 	return urlPattern.ReplaceAllStringFunc(s, hideURL)
 }
 
-// ruleSecrets lists the credentials in the rules, longest first, so they can be
-// removed from responses of receivers that echo the request back.
+// ruleSecrets lists the credentials in the rules, longest first. Responses are
+// stored without the credentials of their own rule; this also covers those of
+// other rules, and responses stored by versions that kept them as received.
 func ruleSecrets(records []models.RuleRecord) []string {
-	var secrets []string
-	add := func(s string) {
-		// Shorter strings would blank out unrelated text.
-		if len(s) >= 8 {
-			secrets = append(secrets, s)
-		}
+	webhooks := make([]models.WebhookConfig, len(records))
+	for i, r := range records {
+		webhooks[i] = r.Webhook
 	}
-	for _, r := range records {
-		add(r.Webhook.SigningSecret)
-		if hideURL(r.Webhook.URL) != r.Webhook.URL {
-			add(r.Webhook.URL)
-			if u, err := url.Parse(r.Webhook.URL); err == nil {
-				addURLParts(u, add)
-			}
-		}
-		for name, value := range r.Webhook.Headers {
-			if isPlainHeader(name) {
-				continue
-			}
-			add(value)
-			if _, token, ok := strings.Cut(value, " "); ok { // "Bearer <token>"
-				add(token)
-			}
-		}
-	}
-	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
-	return secrets
-}
-
-// addURLParts adds the pieces of a webhook URL that can hold a credential.
-// Receivers that echo a parsed request return them one by one.
-func addURLParts(u *url.URL, add func(string)) {
-	add(u.RequestURI())
-	add(u.Path)
-	add(u.EscapedPath())
-	for _, pair := range strings.Split(u.RawQuery, "&") {
-		_, value, _ := strings.Cut(pair, "=")
-		add(value)
-	}
-	for _, values := range u.Query() {
-		for _, value := range values {
-			add(value)
-		}
-	}
-	if u.User == nil {
-		return
-	}
-	name := u.User.Username()
-	password, _ := u.User.Password()
-	if password == "" {
-		add(name) // some services take a token as the username
-	}
-	add(password)
-	// Go sends the user info as basic auth.
-	add(base64.StdEncoding.EncodeToString([]byte(name + ":" + password)))
+	return webhook.Secrets(webhooks...)
 }
 
 // cleanText prepares text from outside for a tool result: no invisible
 // characters, no credentials, and at most limit bytes. Invisible characters go
 // first, since removing them could complete a credential.
 func cleanText(s string, secrets []string, limit int) (string, bool) {
-	return truncate(hideSecrets(dropInvisible(s), secrets), limit)
-}
-
-func hideSecrets(s string, secrets []string) string {
-	for _, secret := range secrets {
-		s = strings.ReplaceAll(s, secret, hidden)
-	}
-	return s
+	return truncate(webhook.HideSecrets(dropInvisible(s), secrets), limit)
 }
 
 // truncate cuts s to at most limit bytes without splitting a character.
@@ -122,4 +46,49 @@ func truncate(s string, limit int) (string, bool) {
 		return s, false
 	}
 	return strings.ToValidUTF8(s[:limit], ""), true
+}
+
+// clipper prepares sender-controlled fields for a tool result and remembers
+// whether it left anything out. Without limits, one email with a huge subject
+// or recipient list would make every result that includes it unusable.
+type clipper struct{ cut bool }
+
+func (c *clipper) text(s string, limit int) string {
+	s, cut := truncate(dropInvisible(s), limit)
+	if cut {
+		c.cut = true
+		s += "…"
+	}
+	return s
+}
+
+func (c *clipper) list(values []string, maxItems, limit int) []string {
+	if values == nil {
+		return nil
+	}
+	if len(values) > maxItems {
+		c.cut = true
+		values = values[:maxItems]
+	}
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = c.text(v, limit)
+	}
+	return out
+}
+
+// headers keeps the first maxHeaderValues values, in order of header name.
+func (c *clipper) headers(all map[string][]string) map[string][]string {
+	out := make(map[string][]string, min(len(all), maxHeaderValues))
+	left := maxHeaderValues
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		if left == 0 {
+			c.cut = true
+			break
+		}
+		values := c.list(all[name], left, maxHeaderChars)
+		out[c.text(name, maxValueChars)] = values
+		left -= len(values)
+	}
+	return out
 }

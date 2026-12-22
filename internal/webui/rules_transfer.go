@@ -61,6 +61,8 @@ func (h *Handler) handleRulesImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "mode must be merge or replace", 400)
 		return
 	}
+	unlock := h.lockRules()
+	defer unlock()
 	records, err := h.store.ListRules(r.Context())
 	if err != nil {
 		http.Error(w, "Could not read rules", 500)
@@ -116,6 +118,7 @@ func (h *Handler) handleRulesImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	unlock()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(changes)
 }

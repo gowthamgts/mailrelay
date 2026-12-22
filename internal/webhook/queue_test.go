@@ -623,3 +623,49 @@ func TestQueueSigningSecretUnavailable(t *testing.T) {
 		t.Fatalf("unsigned request sent: %d", hits.Load())
 	}
 }
+
+// The rule may be gone by the time anyone reads the response, so its credentials
+// must not be stored.
+func TestQueueHidesEchoedCredentials(t *testing.T) {
+	ctx := context.Background()
+	s, err := storage.Open(filepath.Join(t.TempDir(), "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("fail") {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		fmt.Fprintf(w, "%s %s %s", r.Header.Get("Authorization"), r.URL.Path, r.Header.Get("Content-Type"))
+	}))
+	defer server.Close()
+	d := NewDispatcher(models.RetryConfig{Timeout: time.Second}, "test")
+	if err := d.StartQueue(s, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer stopQueue(t, d)
+	id := saveQueueEmail(t, s)
+	var queued []models.Rule
+	for name, query := range map[string]string{"ok": "", "refused": "?fail"} {
+		queued = append(queued, models.Rule{Name: name, Webhook: models.WebhookConfig{
+			URL: server.URL + "/path-secret" + query, Headers: map[string]string{"Authorization": "Bearer header-secret"},
+		}})
+	}
+	if err := d.Enqueue(ctx, s, id, &models.ParsedEmail{Subject: "x"}, queued); err != nil {
+		t.Fatal(err)
+	}
+	awaitQueue(t, func() bool {
+		rows, _ := s.GetDeliveriesForEmail(ctx, id)
+		return len(rows) == 2 && rows[0].Status != "pending" && rows[1].Status != "pending" && rows[0].ResponseBody != "" && rows[1].ResponseBody != ""
+	})
+	rows, err := s.GetDeliveriesForEmail(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.ResponseBody != "[hidden] [hidden] application/json" {
+			t.Errorf("%s: response = %q", row.RuleName, row.ResponseBody)
+		}
+	}
+}
