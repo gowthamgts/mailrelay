@@ -508,7 +508,10 @@ func csrfMiddleware(next http.Handler) http.Handler {
 // Only hot-reloadable fields are applied.
 func applySettings(dst *models.AppConfig, src *models.AppConfig) {
 	dst.LogLevel = src.LogLevel
-	dst.Auth = src.Auth
+	// arc_trusted_sealers can only be set in the config file, so keep it.
+	dst.Auth.SPF = src.Auth.SPF
+	dst.Auth.DKIM = src.Auth.DKIM
+	dst.Auth.DMARC = src.Auth.DMARC
 	dst.Retry = src.Retry
 	dst.WebUI.RetentionDays = src.WebUI.RetentionDays
 }

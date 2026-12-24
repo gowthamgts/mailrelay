@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -84,6 +85,16 @@ func TestValidate(t *testing.T) {
 				},
 			},
 			"invalid mode",
+		},
+		{
+			"arc sealer wildcard",
+			&models.AppConfig{Auth: models.AuthConfig{ARCTrustedSealers: []string{"*.google.com"}}},
+			"auth.arc_trusted_sealers",
+		},
+		{
+			"arc sealer address",
+			&models.AppConfig{Auth: models.AuthConfig{ARCTrustedSealers: []string{"me@google.com"}}},
+			"auth.arc_trusted_sealers",
 		},
 	}
 
@@ -291,5 +302,19 @@ func TestQueueConfig(t *testing.T) {
 				t.Fatalf("config=%+v, error=%v", cfg, err)
 			}
 		})
+	}
+}
+
+func TestLoad_ARCTrustedSealers(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte("auth:\n  arc_trusted_sealers: [\" Google.com. \", messagingengine.com]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Auth.ARCTrustedSealers; !slices.Equal(got, []string{"google.com", "messagingengine.com"}) {
+		t.Errorf("ARCTrustedSealers = %q", got)
 	}
 }

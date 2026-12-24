@@ -4,7 +4,8 @@
 #
 # Every scalar value can be overridden with a MAILRELAY_ environment variable.
 # Use __ (double underscore) for nesting: MAILRELAY_SMTP__ADDR -> smtp.addr
-# Lists (allowed_recipients, providers, allowed_email_domains) must be set here.
+# Lists (allowed_recipients, arc_trusted_sealers, providers, allowed_email_domains)
+# must be set here.
 
 log_level: info # MAILRELAY_LOG_LEVEL
 
@@ -27,6 +28,12 @@ auth: # each check can be "off", "log", or "enforce"
   spf: enforce # MAILRELAY_AUTH__SPF    (reject on fail. use "log" for testing.)
   dkim: enforce # MAILRELAY_AUTH__DKIM
   dmarc: enforce # MAILRELAY_AUTH__DMARC
+  # Forwarders you trust to report the original SPF and DMARC results of mail
+  # they forward, by the d= domain in their ARC-Seal header (exact match). Used
+  # only if the ARC signatures verify and every sealer in the chain is listed.
+  # Empty = forwarded mail gets the same live checks as any other mail.
+  arc_trusted_sealers: []
+  #  - "google.com"
 
 http:
   addr: "127.0.0.1:2623" # MAILRELAY_HTTP__ADDR (HTTP server for health checks, metrics, and web UI)

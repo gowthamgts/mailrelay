@@ -183,7 +183,7 @@ Look at the startup logs too. mailrelay warns if `smtp.allowed_recipients` is em
 - [ ] `webhook.allow_private_networks` is on only if your webhooks really point at your LAN, Docker or localhost. While it's on, anyone who can edit rules can make requests to your internal network.
 - [ ] Your webhook receivers check a secret (see [Securing your receivers](webhooks.md#securing-your-receivers)).
 - [ ] `smtp.max_message_bytes` suits your mail (default 25 MB).
-- [ ] The auth checks are `log` until you've watched real mail pass, then `enforce` if you want to reject forgeries.
+- [ ] The auth checks are `log` until you've watched real mail pass, then `enforce` if you want to reject forgeries. If you receive forwarded mail, list the forwarder in `auth.arc_trusted_sealers` first.
 - [ ] Port 2623 isn't open in your firewall unless you mean it to be.
 
 ## Data, backups and upgrades

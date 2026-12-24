@@ -466,6 +466,14 @@ func TestSettings(t *testing.T) {
 		t.Fatalf("status = %d", rec.Code)
 	}
 
+	if !strings.Contains(rec.Body.String(), "same live SPF and DMARC checks") {
+		t.Error("settings page doesn't say that no ARC sealer is trusted")
+	}
+	e.h.config.Auth.ARCTrustedSealers = []string{"sealer.example"}
+	if rec = e.do(t, "GET", "/settings", nil, false); !strings.Contains(rec.Body.String(), "sealer.example") {
+		t.Error("settings page doesn't list the trusted ARC sealers")
+	}
+
 	lv := new(slog.LevelVar)
 	var retention atomic.Int32
 	e.h.SetLogLevel(lv)
@@ -486,7 +494,7 @@ func TestSettings(t *testing.T) {
 	if retention.Load() != 14 {
 		t.Errorf("retention = %d", retention.Load())
 	}
-	if e.h.config.Auth.DKIM != models.AuthModeEnforce || e.h.config.Retry.MaxRetries != 3 || !e.h.config.Retry.RetryOnTimeout {
+	if e.h.config.Auth.DKIM != models.AuthModeEnforce || e.h.config.Retry.MaxRetries != 3 || !e.h.config.Retry.RetryOnTimeout || len(e.h.config.Auth.ARCTrustedSealers) != 1 {
 		t.Errorf("config not applied: %+v", e.h.config)
 	}
 
