@@ -16,6 +16,7 @@ auth:
   spf: "off"
   dkim: "off"
   dmarc: "off"
+  arc_trusted_sealers: [] # d= domains of ARC-Seal headers to trust, eg. "google.com"
 
 http:
   addr: "127.0.0.1:2623"

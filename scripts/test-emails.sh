@@ -67,6 +67,17 @@ send "Plain text, minimal headers (broken webhook → failed)" \
 # NON-STANDARD HEADERS
 # ---------------------------------------------------------------------------
 
+# The unsigned ARC chain must show ARC "fail", and SPF/DMARC must not show
+# "pass" because of it. With SPF or DMARC set to enforce, this is rejected.
+send "Forged ARC headers claiming spf=pass and dmarc=pass (alerts → delivered)" \
+  --to alert@alerts.example.com \
+  --from ceo@example.com \
+  --header "Subject: [test] forged ARC headers" \
+  --header "ARC-Seal: i=1; cv=none" \
+  --header "ARC-Message-Signature: i=1" \
+  --header "ARC-Authentication-Results: i=1; spf=pass smtp.mailfrom=ceo@example.com; dmarc=pass header.from=example.com" \
+  --body "These ARC headers are not signed, so their results must be ignored."
+
 send "RFC 2047 encoded subject + malformed From display name (alerts → delivered)" \
   --to alert@alerts.example.com \
   --from bounce@srs.example.com \

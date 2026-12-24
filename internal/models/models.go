@@ -378,12 +378,15 @@ func (m AuthMode) Enabled() bool  { return m != AuthModeOff }
 func (m AuthMode) Enforced() bool { return m == AuthModeEnforce }
 
 // AuthConfig controls email authentication verification.
-// ARC is not configurable — it is always verified to correctly handle
-// forwarded emails (see RFC 8617).
+// ARC is always verified to handle forwarded emails (see RFC 8617).
 type AuthConfig struct {
 	SPF   AuthMode `json:"spf" koanf:"spf"`
 	DKIM  AuthMode `json:"dkim" koanf:"dkim"`
 	DMARC AuthMode `json:"dmarc" koanf:"dmarc"`
+	// ARCTrustedSealers lists the forwarders' ARC signing domains (d= in
+	// ARC-Seal). The SPF and DMARC results preserved in an ARC chain are used
+	// only when the chain is valid and every sealer is listed here.
+	ARCTrustedSealers []string `json:"arc_trusted_sealers,omitempty" koanf:"arc_trusted_sealers"`
 }
 
 // HTTPAuthProviderConfig represents a single OIDC/OAuth2 provider used to
