@@ -624,3 +624,19 @@ func TestCleanupWithoutRawFilesAndUnavailableStore(t *testing.T) {
 	store.Close()
 	cleanupOnce(ctx, store, 1, "")
 }
+
+// Saving the settings page must not drop or resurrect trusted ARC sealers,
+// which only the config file controls.
+func TestApplySettings_KeepsARCTrustedSealers(t *testing.T) {
+	dst := &models.AppConfig{Auth: models.AuthConfig{SPF: models.AuthModeLog, ARCTrustedSealers: []string{"google.com"}}}
+	applySettings(dst, &models.AppConfig{Auth: models.AuthConfig{
+		SPF: models.AuthModeEnforce, DKIM: models.AuthModeOff, DMARC: models.AuthModeEnforce,
+		ARCTrustedSealers: []string{"removed.example"},
+	}})
+	if dst.Auth.SPF != models.AuthModeEnforce || dst.Auth.DKIM != models.AuthModeOff || dst.Auth.DMARC != models.AuthModeEnforce {
+		t.Errorf("auth modes not applied: %+v", dst.Auth)
+	}
+	if got := dst.Auth.ARCTrustedSealers; len(got) != 1 || got[0] != "google.com" {
+		t.Errorf("ARCTrustedSealers = %q, want the config file's", got)
+	}
+}

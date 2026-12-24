@@ -183,7 +183,7 @@ Look at the startup logs too. mailrelay warns if `smtp.allowed_recipients` is em
 - [ ] `webhook.allow_private_networks` is on only if your webhooks really point at your LAN, Docker or localhost. While it's on, anyone who can edit rules can make requests to your internal network.
 - [ ] Your webhook receivers check a secret (see [Securing your receivers](webhooks.md#securing-your-receivers)).
 - [ ] `smtp.max_message_bytes` suits your mail (default 25 MB).
-- [ ] The auth checks are `log` until you've watched real mail pass, then `enforce` if you want to reject forgeries.
+- [ ] The auth checks are `log` until you've watched real mail pass, then `enforce` if you want to reject forgeries. If you receive forwarded mail, list the forwarder in `auth.arc_trusted_sealers` first.
 - [ ] If [MCP](mcp.md) is on, agents that only need to look use the read token, and tokens are sent only over localhost, a tunnel or HTTPS. Agents that could open the web UI themselves are kept out by its login.
 - [ ] Port 2623 isn't open in your firewall unless you mean it to be.
 
@@ -224,6 +224,49 @@ mailrelay -config /etc/mailrelay/config.yaml -import-rules rules-backup.yaml
 
 The CLI reads the configured `webui.db_path`, creates export files privately (`0600`), and refuses to overwrite an existing file. Export to `-` for stdout or use a `.json` filename for JSON. Files include all webhook credentials; protect them like the database backup. Rule-only exports contain no emails, deliveries or global settings. Imports merge exact names by default; add `-replace` to remove rules absent from the backup. Validation failures leave all existing rules intact. Stop mailrelay before CLI imports and restart afterwards to load the new rules. UI imports provide a preview and reload rules immediately. For GitOps-style deployments, keep a versioned rules file with credentials supplied securely, then run the import command before starting the service; automatic file sync is not supported. See [the example](../rules.example.yaml).
 
-**Upgrades.** Back up, change the image tag (or replace the binary), and restart. The database schema updates itself on startup. Read the release notes before jumping several versions.
+**Upgrades.** Back up, change the image tag (or replace the binary), and restart. The database schema updates itself on startup. Read the release notes before jumping several versions. The web UI shows a banner when a new release is out, and binary installs can [update from there](#one-click-updates).
 
 **Downgrades.** Restore the database backup you took before upgrading. If you keep the newer database instead, check your rules first: versions without condition operators ignore them and read every condition as `matches`, so a negated, `contains` or presence condition matches the wrong mail. `equals` conditions behave the same unless the text contains `*`, `?`, `[` or `\`, or is wrapped in slashes. Delete or rewrite those conditions before switching back. Older versions also reject rules files that contain `operator`.
+
+### One-click updates
+
+mailrelay asks GitHub for the latest release at startup and then daily. When there's a newer one, the web UI shows a banner with a link to the release notes and, if mailrelay can replace its own binary, an **Update now** button. It:
+
+1. downloads the release for your platform and checks it against the release's `checksums.txt`,
+2. runs the new binary once to confirm that it works and is the right version,
+3. copies the current binary to `mailrelay.old` next to it,
+4. shuts down as usual, letting in-flight webhooks finish, and saves a snapshot of the database as `mailrelay.db.pre-update`,
+5. swaps in the new binary and restarts with the same arguments and process ID.
+
+If any step before the swap fails, the banner shows the error and the current version keeps running.
+
+**Automatic rollback.** The new version has to load the config, open and migrate the database, and open its web and SMTP ports before it accepts any mail. If that fails, it puts the previous binary and the database snapshot back and restarts the old version, and the banner says why. No mail is lost, since none was accepted yet; at most, a webhook is sent twice. Once the new version is up, the update is final: the snapshot is deleted, and later problems don't trigger a rollback. To downgrade then, use `mailrelay.old` and your own [backup](#data-backups-and-upgrades).
+
+- A version that *crashes* while starting is rolled back the next time it's started, so run mailrelay under something that restarts it, such as the systemd unit above with `Restart=on-failure`.
+- The snapshot needs about as much free disk space as the database. Without it, the update stops and the current version stays.
+- After a rollback, the database the new version left behind is kept as `mailrelay.db.failed-update` until the next update. It contains your emails, and you can delete it.
+
+The button only appears if mailrelay can write to the directory its binary is in. With the systemd setup above it can't, because `/usr/local/bin` belongs to root and `ProtectSystem=strict` makes it read-only. To allow updates, give the binary a directory of its own:
+
+```bash
+sudo install -d -o mailrelay -g mailrelay /opt/mailrelay
+sudo install -o mailrelay -g mailrelay /usr/local/bin/mailrelay /opt/mailrelay/mailrelay
+sudo rm /usr/local/bin/mailrelay
+```
+
+Then change these two lines in the unit, and run `sudo systemctl daemon-reload && sudo systemctl restart mailrelay`:
+
+```ini
+ExecStart=/opt/mailrelay/mailrelay -config /etc/mailrelay/config.yaml
+ReadWritePaths=/var/lib/mailrelay /opt/mailrelay
+```
+
+This is a trade-off: a service that can replace its own binary is easier to keep up to date, but someone who breaks into it could replace the binary too. Anyone who can open the web UI can start an update, though only to the latest official release.
+
+You'll be asked to update by hand if:
+
+- **mailrelay runs in a container.** Pull the new image and recreate the container: `docker compose pull && docker compose up -d` (change the tag first if you pinned one).
+- **the binary has file capabilities** from `setcap`, which belong to the file and would be lost. Use systemd's `AmbientCapabilities` instead.
+- **the release has no build** for your platform.
+
+Set `updates.enabled: false` (or `MAILRELAY_UPDATES__ENABLED=false`) to turn off the check and the button. Builds you compile yourself never check.

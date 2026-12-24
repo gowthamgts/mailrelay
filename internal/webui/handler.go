@@ -29,6 +29,7 @@ import (
 	"github.com/gowthamgts/mailrelay/internal/rules"
 	smtpserver "github.com/gowthamgts/mailrelay/internal/smtp"
 	"github.com/gowthamgts/mailrelay/internal/storage"
+	"github.com/gowthamgts/mailrelay/internal/updater"
 	"github.com/gowthamgts/mailrelay/internal/webhook"
 )
 
@@ -42,10 +43,19 @@ var staticFS embed.FS
 type EventBus struct {
 	mu      sync.Mutex
 	clients map[chan struct{}]struct{}
+
+	closeOnce sync.Once
+	closed    chan struct{}
 }
 
 func NewEventBus() *EventBus {
-	return &EventBus{clients: make(map[chan struct{}]struct{})}
+	return &EventBus{clients: make(map[chan struct{}]struct{}), closed: make(chan struct{})}
+}
+
+// Close ends all event streams. http.Server.Shutdown waits for open requests,
+// so without this every open dashboard would hold up a shutdown or restart.
+func (b *EventBus) Close() {
+	b.closeOnce.Do(func() { close(b.closed) })
 }
 
 func (b *EventBus) Subscribe() chan struct{} {
@@ -81,6 +91,8 @@ type Handler struct {
 	Events      *EventBus
 	templates   *template.Template
 	rawEmailDir string
+	updater     *updater.Updater
+	version     string
 
 	// rulesMu is held while changing rules, from reading them until the engine has
 	// loaded the result, so edits here and over MCP don't overwrite each other.
@@ -94,11 +106,22 @@ type Handler struct {
 }
 
 func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.Dispatcher, rawEmailDir string, config *models.AppConfig) (*Handler, error) {
+	var h *Handler
 	funcMap := template.FuncMap{
 		"sub": func(a, b int) int { return a - b },
 		"add": func(a, b int) int { return a + b },
 		// authEnabled shows the logout link; HTTP auth can't change at runtime.
 		"authEnabled": func() bool { return config.HTTP.Auth.Enabled },
+		// updateStatus feeds the update banner that the nav shows on every page.
+		"updateStatus": func() updater.Status {
+			if h.updater == nil {
+				return updater.Status{}
+			}
+			return h.updater.Status()
+		},
+		"appVersion": func() string {
+			return formatVersion(h.version)
+		},
 		"timeAgo": func(t time.Time) string {
 			d := time.Since(t)
 			switch {
@@ -300,7 +323,7 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 		return nil, err
 	}
 
-	return &Handler{
+	h = &Handler{
 		store:       store,
 		engine:      engine,
 		dispatcher:  dispatcher,
@@ -308,7 +331,8 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 		templates:   tmpl,
 		rawEmailDir: rawEmailDir,
 		config:      config,
-	}, nil
+	}
+	return h, nil
 }
 
 // LoadRules loads enabled rules from the database into the engine. Call this at
@@ -353,6 +377,27 @@ func (h *Handler) SetRetentionDays(days *atomic.Int32) {
 	h.retentionDays = days
 }
 
+// SetUpdater enables the update banner and API. Without it neither is active.
+func (h *Handler) SetUpdater(u *updater.Updater) {
+	h.updater = u
+}
+
+// SetVersion sets the running mailrelay version shown in the footer.
+func (h *Handler) SetVersion(version string) {
+	h.version = version
+}
+
+func formatVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if v[0] >= '0' && v[0] <= '9' {
+		return "v" + v
+	}
+	return v
+}
+
 // cacheControl wraps an http.Handler and sets Cache-Control headers for static assets.
 func cacheControl(h http.Handler, maxAge int) http.Handler {
 	val := fmt.Sprintf("public, max-age=%d", maxAge)
@@ -375,6 +420,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/stats", h.handleStats)
 	mux.HandleFunc("GET /api/stats-html", h.handleStatsHTML)
 	mux.HandleFunc("GET /api/events", h.handleSSE)
+	mux.HandleFunc("GET /api/update", h.handleUpdateStatus)
+	mux.HandleFunc("POST /api/update", h.handleUpdateStart)
 	mux.HandleFunc("GET /settings", h.handleSettings)
 	mux.HandleFunc("POST /settings", h.handleSettingsSave)
 	mux.HandleFunc("GET /rules", h.handleRulesList)
@@ -791,6 +838,8 @@ func (h *Handler) handleSSE(w http.ResponseWriter, r *http.Request) {
 		case <-ping.C:
 			fmt.Fprintf(w, ": ping\n\n")
 			flusher.Flush()
+		case <-h.Events.closed:
+			return
 		case <-r.Context().Done():
 			return
 		}

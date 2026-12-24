@@ -38,6 +38,10 @@ dev-watch:
 dev-test:
     ./scripts/test-emails.sh
 
+# Try the web UI's update banner against a fake local release
+dev-update:
+    ./scripts/test-update.sh
+
 # Preview the docs site (built from README.md and docs/; restart to pick up Markdown edits)
 docs:
     cd site && npm ci && npm run dev

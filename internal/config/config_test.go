@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +87,16 @@ func TestValidate(t *testing.T) {
 				},
 			},
 			"invalid mode",
+		},
+		{
+			"arc sealer wildcard",
+			&models.AppConfig{Auth: models.AuthConfig{ARCTrustedSealers: []string{"*.google.com"}}},
+			"auth.arc_trusted_sealers",
+		},
+		{
+			"arc sealer address",
+			&models.AppConfig{Auth: models.AuthConfig{ARCTrustedSealers: []string{"me@google.com"}}},
+			"auth.arc_trusted_sealers",
 		},
 	}
 
@@ -339,4 +350,33 @@ func TestLoad_MCP(t *testing.T) {
 			t.Errorf("cfg = %+v, err = %v", cfg, err)
 		}
 	})
+}
+
+func TestLoad_ARCTrustedSealers(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte("auth:\n  arc_trusted_sealers: [\" Google.com. \", messagingengine.com]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Auth.ARCTrustedSealers; !slices.Equal(got, []string{"google.com", "messagingengine.com"}) {
+		t.Errorf("ARCTrustedSealers = %q", got)
+	}
+}
+
+func TestLoad_Updates(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.yaml")
+	cfg, err := Load(missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Updates.Enabled {
+		t.Error("updates should be on by default")
+	}
+	t.Setenv("MAILRELAY_UPDATES__ENABLED", "false")
+	if cfg, err = Load(missing); err != nil || cfg.Updates.Enabled {
+		t.Errorf("updates not turned off by the environment: %+v, %v", cfg, err)
+	}
 }

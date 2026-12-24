@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -112,8 +113,12 @@ func defaults() *models.AppConfig {
 			DBPath:        "mailrelay.db",
 			RetentionDays: 7,
 		},
+		Updates: models.UpdatesConfig{Enabled: true},
 	}
 }
+
+// sealerDomain matches a lowercase DNS name with at least two labels.
+var sealerDomain = regexp.MustCompile(`^([a-z0-9_-]+\.)+[a-z0-9-]+$`)
 
 func validate(cfg *models.AppConfig) error {
 	if (cfg.SMTP.TLSCert == "") != (cfg.SMTP.TLSKey == "") {
@@ -153,6 +158,14 @@ func validate(cfg *models.AppConfig) error {
 		default:
 			return fmt.Errorf("auth.%s: invalid mode %q (must be off, log, or enforce)", authNames[i], *mode)
 		}
+	}
+
+	for i, sealer := range cfg.Auth.ARCTrustedSealers {
+		domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(sealer)), ".")
+		if !sealerDomain.MatchString(domain) {
+			return fmt.Errorf("auth.arc_trusted_sealers: %q is not a domain (wildcards are not supported)", sealer)
+		}
+		cfg.Auth.ARCTrustedSealers[i] = domain
 	}
 
 	// Validate allowed_recipients patterns are valid globs.

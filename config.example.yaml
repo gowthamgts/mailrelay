@@ -4,7 +4,8 @@
 #
 # Every scalar value can be overridden with a MAILRELAY_ environment variable.
 # Use __ (double underscore) for nesting: MAILRELAY_SMTP__ADDR -> smtp.addr
-# Lists (allowed_recipients, providers, allowed_email_domains) must be set here.
+# Lists (allowed_recipients, arc_trusted_sealers, providers, allowed_email_domains)
+# must be set here.
 
 log_level: info # MAILRELAY_LOG_LEVEL
 
@@ -27,6 +28,12 @@ auth: # each check can be "off", "log", or "enforce"
   spf: enforce # MAILRELAY_AUTH__SPF    (reject on fail. use "log" for testing.)
   dkim: enforce # MAILRELAY_AUTH__DKIM
   dmarc: enforce # MAILRELAY_AUTH__DMARC
+  # Forwarders you trust to report the original SPF and DMARC results of mail
+  # they forward, by the d= domain in their ARC-Seal header (exact match). Used
+  # only if the ARC signatures verify and every sealer in the chain is listed.
+  # Empty = forwarded mail gets the same live checks as any other mail.
+  arc_trusted_sealers: []
+  #  - "google.com"
 
 http:
   addr: "127.0.0.1:2623" # MAILRELAY_HTTP__ADDR (HTTP server for health checks, metrics, and web UI)
@@ -84,3 +91,10 @@ mcp:
   enabled: false # MAILRELAY_MCP__ENABLED (needs at least one token below, and webui.enabled)
   read_token: "" # MAILRELAY_MCP__READ_TOKEN (read emails, deliveries and rules; min 32 characters)
   write_token: "" # MAILRELAY_MCP__WRITE_TOKEN (the above, plus change rules and replay emails; new webhook URLs, headers and templates need approval in the web UI)
+
+# Check GitHub for a new release at startup and then daily, and show it in the
+# web UI. "Update now" replaces the binary and restarts; it needs write access
+# to the binary's directory, and isn't offered in Docker (pull the new image).
+# A new version that fails to start is rolled back, along with the database.
+updates:
+  enabled: true # MAILRELAY_UPDATES__ENABLED

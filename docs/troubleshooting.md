@@ -71,7 +71,19 @@ Retention skips emails and raw `.eml` files with unfinished deliveries, even bey
 
 ## Auth checks and forwarded mail
 
-When a provider forwards mail, the forwarding server isn't one the original sender's SPF lists, so SPF fails, and DMARC can fail with it. mailrelay verifies ARC, which lets forwarders such as Gmail and Fastmail vouch for the original results. Not every forwarder adds ARC, though.
+When a provider forwards mail, the forwarding server isn't one the original sender's SPF lists, so SPF fails, and DMARC can fail with it. ARC lets a forwarder sign the results it saw, so mailrelay can use those instead of its own SPF and DMARC checks.
+
+For that to happen, the chain's signatures must verify and every sealer must be listed in [`auth.arc_trusted_sealers`](../README.md#configuration). To find the domain to add, open the raw email and look for `d=` in the `ARC-Seal` headers. Gmail and Google Workspace use `google.com`. Add only forwarders you use and trust: a listed sealer can vouch for mail from any domain. Not every forwarder adds ARC.
+
+The ARC result on an email means:
+
+| ARC | Meaning |
+| --- | --- |
+| `pass` | The signatures verify. The results are used only if every sealer is trusted; otherwise the log says `not every sealer is trusted` and names the others. |
+| `fail` | The chain is forged, incomplete, or was changed after signing. It's ignored. |
+| `none` | There are no ARC headers, or the signing keys couldn't be looked up just now. |
+
+A preserved SPF result is used only if the forwarder kept the original envelope sender, and a DMARC result only if it is for the domain in the From header.
 
 Before setting any check to `enforce`:
 
@@ -96,6 +108,13 @@ In Docker, `http.addr`, `webui.db_path` and `webui.raw_email_dir` are set by the
 - **No tools for changing rules:** the client is using the read token.
 
 `MAILRELAY_MCP_TOKEN=... scripts/test-mcp.sh <url>` checks the endpoint without an agent. See [Connect AI agents](mcp.md).
+
+## An update failed or isn't offered
+
+- **No banner:** the check runs at startup and then daily, and is retried hourly if it fails (look for `update check failed` in the logs). It needs HTTPS access to `api.github.com`; downloads also use `github.com` and `*.githubusercontent.com`. Builds you compile yourself never check.
+- **No Update now button:** the banner says why. See [one-click updates](self-hosting.md#one-click-updates).
+- **"Update failed":** the banner and logs have the reason, and the current version keeps running. If it says the new version couldn't start, mailrelay [rolled back](self-hosting.md#one-click-updates) the binary and database. **Try again** starts over.
+- **mailrelay doesn't come back:** if the new version crashed, start mailrelay again and it rolls back by itself. If that doesn't help, check its logs, move `mailrelay.old` over `mailrelay` in the binary's directory and, if `mailrelay.db.pre-update` exists, move it over the database after deleting the database's `-wal` and `-shm` files. Then start it.
 
 ## More detail in the logs
 

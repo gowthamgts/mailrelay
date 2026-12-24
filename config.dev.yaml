@@ -16,6 +16,7 @@ auth:
   spf: "off"
   dkim: "off"
   dmarc: "off"
+  arc_trusted_sealers: [] # d= domains of ARC-Seal headers to trust, eg. "google.com"
 
 http:
   addr: "127.0.0.1:2623"
@@ -62,3 +63,6 @@ webui:
 # at a new URL, or gives new headers or a new template, wait on the Rules page.
 mcp:
   enabled: false # or MAILRELAY_MCP__ENABLED=true
+
+updates:
+  enabled: true # no effect in dev builds, which have no version; try it with scripts/test-update.sh

@@ -68,11 +68,26 @@ func NewServer(ctx context.Context, cfg models.SMTPConfig, authCfg models.AuthCo
 
 // ListenAndServe starts the SMTP server.
 func (s *Server) ListenAndServe() error {
-	if err := s.configureTLS(); err != nil {
+	l, err := s.Listen()
+	if err != nil {
 		return err
 	}
+	return s.Serve(l)
+}
+
+// Listen loads the TLS configuration and opens the port, so that startup
+// problems show before any mail is accepted. Pass the listener to Serve.
+func (s *Server) Listen() (net.Listener, error) {
+	if err := s.configureTLS(); err != nil {
+		return nil, err
+	}
+	return net.Listen("tcp", s.cfg.Addr)
+}
+
+// Serve accepts connections on l until the server is shut down.
+func (s *Server) Serve(l net.Listener) error {
 	slog.Info("SMTP server starting", "addr", s.cfg.Addr, "domain", s.cfg.Domain)
-	return s.smtp.ListenAndServe()
+	return s.smtp.Serve(l)
 }
 
 // Shutdown gracefully shuts down the SMTP server: stops accepting new

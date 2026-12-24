@@ -205,11 +205,13 @@ Settings are layered: built-in defaults, then an optional config file (YAML, JSO
 | `webui.enabled` | `true` (rules are stored in its database, so turning it off drops all mail) |
 | `webui.retention_days` | `7` |
 | `auth.spf` / `dkim` / `dmarc` | `log` (`off`, `log` or `enforce`; `enforce` rejects with SMTP 550) |
+| `auth.arc_trusted_sealers` | empty (forwarders whose ARC-preserved SPF and DMARC results are used; config file only) |
 | `retry.max_retries` / `retry.timeout` | `3` / `30s` |
 | `webhook.workers` / `webhook.shutdown_timeout` | `4` / `30s` |
 | `webhook.allow_private_networks` | `false` (blocks localhost, LAN, Docker, Tailscale and metadata addresses) |
 | `mcp.enabled` | `false` (serves `/mcp` for AI agents; needs a token) |
 | `mcp.read_token` / `mcp.write_token` | empty (bearer tokens of at least 32 characters) |
+| `updates.enabled` | `true` (checks GitHub daily for a new release and shows it in the web UI) |
 
 Retry, auth mode, log level and retention can also be changed at runtime on the **Settings** page.
 
@@ -217,7 +219,16 @@ Retry, auth mode, log level and retention can also be changed at runtime on the 
 
 **SMTP encryption.** Configure both TLS PEM paths to offer opportunistic STARTTLS (TLS 1.2 or newer). Email details and the webhook’s `auth_result.tls` boolean record whether the inbound connection used TLS. See [certificate setup](docs/self-hosting.md#smtp-starttls) for Let’s Encrypt and renewal instructions.
 
-**Forwarded mail.** When a provider such as Gmail or Fastmail forwards to mailrelay, the envelope addresses differ from the headers. The UI shows the original header From/To and lists the envelope separately, and rules can match either one. ARC is verified so the original SPF/DKIM results survive forwarding.
+**Forwarded mail.** When a provider such as Gmail or Fastmail forwards to mailrelay, the envelope addresses differ from the headers. The UI shows the original header From/To and lists the envelope separately, and rules can match either one.
+
+Forwarding can break SPF and DMARC. Forwarders that add ARC headers sign the results they saw on arrival, and mailrelay can use those instead. List the forwarders you trust, by the `d=` domain in their `ARC-Seal` header:
+
+```yaml
+auth:
+  arc_trusted_sealers: ["google.com"]
+```
+
+mailrelay verifies the signatures of every ARC chain, but uses its SPF and DMARC results only when every sealer in the chain is on this list. The list is empty by default, because anyone can sign an ARC chain with their own domain. With `enforce` on and no trusted sealers, some forwarded mail may be rejected.
 
 ## AI agents (MCP)
 
@@ -245,11 +256,14 @@ Emails come from strangers and can contain text meant to trick an agent. So when
 
 `mailrelay -version` prints the build version.
 
+**Updates.** mailrelay checks GitHub for a new release at startup and then daily, and shows a banner at the top of the web UI when there is one. **Update now** downloads the release, verifies its checksum, replaces the binary and restarts. If the new version fails to start, mailrelay goes back to the previous binary and database by itself. This needs a binary install whose directory mailrelay can write to; see [one-click updates](docs/self-hosting.md#one-click-updates). In Docker the banner only tells you to pull the new image. The check sends no information about your install. Set `updates.enabled: false` to turn it all off.
+
 ## Development
 
 ```bash
 just dev        # run with config.dev.yaml (SMTP on :2525, UI on :2623)
 just dev-test   # send a batch of sample emails with swaks
+just dev-update # try the update banner against a fake local release
 just test
 just docs       # preview the docs site (README.md + docs/) on :4321
 ```
