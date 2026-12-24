@@ -4,6 +4,7 @@
        ShowLive    bool    — show the live-updates toggle button (emails page only)
 ─────────────────────────────────────────────────────────────────────────── */}}
 {{define "nav"}}
+{{template "update_banner" updateStatus}}
 <nav class="site-nav sticky top-0 z-30 backdrop-blur-lg">
   <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
     <div class="flex h-14 items-center justify-between gap-3">
@@ -36,6 +37,97 @@
     <div class="flex sm:hidden pb-3">{{template "nav_tabs" .}}</div>
   </div>
 </nav>
+{{end}}
+
+{{/* ── Update banner: takes an updater.Status, empty unless there's an update ── */}}
+{{define "update_banner"}}
+{{if .Available}}
+<div id="update-banner" data-version="{{.Version}}" data-state="{{.State}}" class="border-b border-amber-200 dark:border-amber-500/20 bg-amber-50 dark:bg-amber-500/10">
+  <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-2.5 flex flex-col sm:flex-row sm:items-center gap-x-6 gap-y-2.5">
+    <div class="min-w-0 flex-1 text-sm text-amber-900 dark:text-amber-200">
+      <p>
+        <span class="font-semibold">mailrelay {{.Latest}} is available.</span>
+        You're running {{.Version}}.
+        <a href="{{.ReleaseURL}}" target="_blank" rel="noopener noreferrer" class="whitespace-nowrap underline underline-offset-2 hover:no-underline">Release notes</a>
+      </p>
+      {{if not .CanUpdate}}<p class="mt-0.5 text-amber-800 dark:text-amber-200/80 break-words">{{.Reason}}</p>{{end}}
+      <p id="update-message" role="status" class="mt-0.5 text-amber-800 dark:text-amber-200/80 break-words empty:hidden">{{if eq .State "failed"}}Update failed: {{.Error}}{{end}}</p>
+    </div>
+    {{if .CanUpdate}}
+    <button id="update-button" type="button" onclick="startUpdate()" class="btn-primary shrink-0 self-start sm:self-auto inline-flex items-center justify-center rounded-lg px-4 h-8 text-xs shadow-sm btn-press disabled:opacity-60 disabled:cursor-not-allowed">Update now</button>
+    {{end}}
+  </div>
+</div>
+{{if .CanUpdate}}
+<script>
+  (function() {
+    var banner = document.getElementById('update-banner');
+    var button = document.getElementById('update-button');
+    var message = document.getElementById('update-message');
+    var quietSince = 0;
+
+    function setBusy(text) {
+      button.disabled = true;
+      button.textContent = 'Updating…';
+      message.textContent = text;
+    }
+
+    function fail(text) {
+      button.disabled = false;
+      button.textContent = 'Try again';
+      message.textContent = 'Update failed: ' + text;
+    }
+
+    // The server goes away while it restarts, so failed requests just mean "not yet".
+    function waitForRestart() {
+      quietSince = quietSince || Date.now();
+      setBusy(Date.now() - quietSince > 120000
+        ? "mailrelay hasn't come back yet. It may still be finishing webhook deliveries; if this lasts, check its logs."
+        : 'Restarting…');
+      setTimeout(poll, 1000);
+    }
+
+    function poll() {
+      fetch('/api/update', { cache: 'no-store', redirect: 'manual' }).then(function(r) {
+        // The new process may want a fresh login, or have update checks turned off.
+        if (r.type === 'opaqueredirect' || r.status === 401 || r.status === 403 || r.status === 404) {
+          location.reload();
+          return;
+        }
+        if (!r.ok) throw new Error('status ' + r.status);
+        return r.json().then(function(s) {
+          if (s.version !== banner.dataset.version) {
+            location.reload();
+          } else if (s.state === 'updating') {
+            setBusy('Downloading and verifying the new version…');
+            setTimeout(poll, 1000);
+          } else if (s.state === 'restarting') {
+            waitForRestart();
+          } else {
+            fail(s.error || 'mailrelay restarted before the update finished.');
+          }
+        });
+      }).catch(waitForRestart);
+    }
+
+    window.startUpdate = function() {
+      quietSince = 0;
+      setBusy('Downloading and verifying the new version…');
+      fetch('/api/update', { method: 'POST', redirect: 'manual', headers: { 'X-CSRF-Token': getCsrfTokenFromCookie() || '' } }).then(function(r) {
+        if (r.type === 'opaqueredirect') { location.reload(); return; }
+        if (r.status === 202) { poll(); return; }
+        return r.text().then(function(text) { fail(text.trim() || 'status ' + r.status); });
+      }).catch(function() { fail("couldn't reach mailrelay."); });
+    };
+
+    // Pick up an update that was started in another tab.
+    var state = banner.dataset.state;
+    if (state === 'updating' || state === 'restarting') poll();
+    else if (state === 'failed') button.textContent = 'Try again';
+  })();
+</script>
+{{end}}
+{{end}}
 {{end}}
 
 {{define "nav_tabs"}}

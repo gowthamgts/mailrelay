@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -24,6 +26,7 @@ import (
 	"github.com/gowthamgts/mailrelay/internal/rules"
 	smtpserver "github.com/gowthamgts/mailrelay/internal/smtp"
 	"github.com/gowthamgts/mailrelay/internal/storage"
+	"github.com/gowthamgts/mailrelay/internal/updater"
 	"github.com/gowthamgts/mailrelay/internal/webhook"
 	"github.com/gowthamgts/mailrelay/internal/webui"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -34,20 +37,53 @@ var (
 	version = "dev"
 	commit  = "none"
 	date    = "unknown"
+
+	// releaseURL is overridden by scripts/test-update.sh to test updates locally.
+	releaseURL = updater.DefaultReleaseURL
 )
+
+// restartError is returned by run to replace the process with the binary at
+// execPath, after an update or its rollback, once everything has shut down.
+type restartError struct {
+	execPath string
+	trial    *updater.Trial // set if execPath is a new version
+}
+
+func (e *restartError) Error() string { return "restarting after an update" }
+
+// rollBack undoes an update whose new version failed to start because of cause.
+// The returned *restartError starts the previous version.
+func rollBack(trial *updater.Trial, cause error) error {
+	slog.Error("the new version failed to start, going back to the previous one", "error", cause)
+	if err := trial.Rollback(cause); err != nil {
+		return errors.Join(cause, fmt.Errorf("rolling back the update: %w", err))
+	}
+	return &restartError{execPath: trial.ExecPath()}
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {
+	err := run(ctx, os.Args[1:], os.Stdout)
+	var restart *restartError
+	for errors.As(err, &restart) {
+		// Replacing the process keeps the PID, so service managers and terminals
+		// don't notice. Exec only returns on failure.
+		err = fmt.Errorf("restarting after an update: %w", syscall.Exec(restart.execPath, os.Args, os.Environ()))
+		if restart.trial != nil {
+			err = rollBack(restart.trial, err)
+		}
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		stop()
 		os.Exit(1)
 	}
 }
 
-// run starts mailrelay and blocks until ctx is cancelled or the SMTP server fails.
+// run handles the command line and starts mailrelay. If it is the first start
+// after an update and fails, run rolls the update back.
 func run(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("mailrelay", flag.ContinueOnError)
 	configPath := flags.String("config", "config.yaml", "path to config file")
@@ -55,8 +91,9 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	importPath := flags.String("import-rules", "", "import rules from a YAML or JSON file and exit")
 	replace := flags.Bool("replace", false, "replace all rules when importing (default: merge by name)")
 	showVersion := flags.Bool("version", false, "print version and exit")
-	if err := flags.Parse(args); err != nil {
-		return err
+	parseErr := flags.Parse(args)
+	if errors.Is(parseErr, flag.ErrHelp) {
+		return parseErr
 	}
 
 	if *showVersion {
@@ -64,13 +101,53 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		return nil
 	}
 
-	cfg, err := config.Load(*configPath)
-	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
+	if *exportPath != "" || *importPath != "" || *replace {
+		if parseErr != nil {
+			return parseErr
+		}
+		cfg, err := config.Load(*configPath)
+		if err != nil {
+			return fmt.Errorf("failed to load config: %w", err)
+		}
+		return transferRules(ctx, cfg, *exportPath, *importPath, *replace, stdout)
 	}
 
-	if *exportPath != "" || *importPath != "" || *replace {
-		return transferRules(ctx, cfg, *exportPath, *importPath, *replace, stdout)
+	trial, err := updater.StartTrial(version)
+	if err != nil {
+		return fmt.Errorf("checking for a finished update: %w", err)
+	}
+	if trial == nil {
+		if parseErr != nil {
+			return parseErr
+		}
+		return serve(ctx, *configPath, stdout, nil)
+	}
+
+	if trial.Crashed {
+		return rollBack(trial, errors.New("it crashed while starting"))
+	}
+	if parseErr != nil {
+		return rollBack(trial, parseErr)
+	}
+	err = serve(ctx, *configPath, stdout, trial)
+	switch {
+	case trial.Confirmed():
+		return err
+	case ctx.Err() != nil:
+		// Stopped while starting, which says nothing about the new version.
+		return errors.Join(err, trial.Pause())
+	default:
+		return rollBack(trial, err)
+	}
+}
+
+// serve runs the servers until ctx is cancelled, the SMTP server fails or an
+// update is ready, in which case it returns a *restartError. A trial, if any, is
+// confirmed once startup has succeeded, before any connection is accepted.
+func serve(ctx context.Context, configPath string, stdout io.Writer, trial *updater.Trial) error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
 	}
 
 	logLevel := setupLogger(cfg.LogLevel, stdout)
@@ -80,7 +157,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 
 	slog.Info("mailrelay starting",
 		"version", version,
-		"config", *configPath,
+		"config", configPath,
 		"smtp_addr", cfg.SMTP.Addr,
 		"webui", cfg.WebUI.Enabled,
 	)
@@ -148,23 +225,6 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		events = uiHandler.Events
 	}
 
-	if store != nil {
-		var notify func()
-		if events != nil {
-			notify = events.Notify
-		}
-		if err := dispatcher.StartQueue(store, cfg.Webhook.Workers, notify); err != nil {
-			return fmt.Errorf("starting delivery queue: %w", err)
-		}
-		defer func() {
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Webhook.ShutdownTimeout)
-			defer cancel()
-			if err := dispatcher.Shutdown(shutdownCtx); err != nil {
-				slog.Warn("delivery queue shutdown", "error", err)
-			}
-		}()
-	}
-
 	handler := buildHandler(engine, dispatcher, store, events, cfg.WebUI.RawEmailDir)
 	srv := smtpserver.NewServer(ctx, cfg.SMTP, cfg.Auth, handler)
 
@@ -176,11 +236,6 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		uiHandler.SetSMTPServer(srv)
 		uiHandler.SetLogLevel(logLevel)
 	}
-
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- srv.ListenAndServe()
-	}()
 
 	httpMux := http.NewServeMux()
 	httpMux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +259,19 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		httpMux.Handle("/auth/logout", authManager.LogoutHandler())
 	}
 
+	// updated stays nil, and never fires, unless updates are on.
+	var upd *updater.Updater
+	var updated <-chan struct{}
 	if uiHandler != nil {
+		if cfg.Updates.Enabled && updater.IsRelease(version) {
+			if upd, err = updater.New(version, releaseURL); err != nil {
+				slog.Warn("update checks are unavailable", "error", err)
+			} else {
+				uiHandler.SetUpdater(upd)
+				updated = upd.Restart()
+			}
+		}
+
 		uiHandler.Register(httpMux)
 		slog.Info("web UI registered", "url", fmt.Sprintf("http://%s/", cfg.HTTP.Addr))
 	}
@@ -243,12 +310,65 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		Addr:    cfg.HTTP.Addr,
 		Handler: rootHandler,
 	}
-	go func() {
-		slog.Info("HTTP server starting", "addr", cfg.HTTP.Addr)
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("HTTP server error", "error", err)
+	if events != nil {
+		httpSrv.RegisterOnShutdown(events.Close)
+	}
+
+	// Open both ports before accepting anything on either.
+	httpListener, err := net.Listen("tcp", cfg.HTTP.Addr)
+	switch {
+	case err == nil:
+		defer httpListener.Close()
+	case trial != nil:
+		return fmt.Errorf("HTTP server: %w", err)
+	default:
+		// Keep receiving mail without the web UI.
+		slog.Error("HTTP server error", "error", err)
+	}
+	smtpListener, err := srv.Listen()
+	if err != nil {
+		return fmt.Errorf("SMTP server: %w", err)
+	}
+	defer smtpListener.Close()
+
+	if store != nil {
+		var notify func()
+		if events != nil {
+			notify = events.Notify
 		}
+		if err := dispatcher.StartQueue(store, cfg.Webhook.Workers, notify); err != nil {
+			return fmt.Errorf("starting delivery queue: %w", err)
+		}
+		defer func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Webhook.ShutdownTimeout)
+			defer cancel()
+			if err := dispatcher.Shutdown(shutdownCtx); err != nil {
+				slog.Warn("delivery queue shutdown", "error", err)
+			}
+		}()
+	}
+
+	if trial != nil {
+		if err := trial.Confirm(); err != nil {
+			return err
+		}
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Serve(smtpListener)
 	}()
+	if httpListener != nil {
+		go func() {
+			slog.Info("HTTP server starting", "addr", cfg.HTTP.Addr)
+			if err := httpSrv.Serve(httpListener); err != nil && err != http.ErrServerClosed {
+				slog.Error("HTTP server error", "error", err)
+			}
+		}()
+	}
+	if upd != nil {
+		go upd.Run(ctx)
+	}
 
 	var retentionDays atomic.Int32
 	retentionDays.Store(int32(cfg.WebUI.RetentionDays))
@@ -260,12 +380,15 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		go runCleanup(ctx, store, &retentionDays, cfg.WebUI.RawEmailDir)
 	}
 
+	restarting := false
+	var smtpErr error
 	select {
 	case <-ctx.Done():
 		slog.Info("shutdown signal received")
-	case err := <-errCh:
-		slog.Error("SMTP server error", "error", err)
-		stop()
+	case <-updated:
+		restarting = true
+	case smtpErr = <-errCh:
+		slog.Error("SMTP server error", "error", smtpErr)
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -287,6 +410,21 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		slog.Warn("delivery queue shutdown", "error", err)
 	}
 	slog.Info("mailrelay stopped")
+	// A stop signal that arrives while shutting down wins over the restart.
+	if restarting && ctx.Err() == nil {
+		newTrial, err := upd.Apply(cfg.WebUI.DBPath, func(path string) error { return store.Snapshot(ctx, path) })
+		if ctx.Err() != nil {
+			return nil // told to stop meanwhile; the next start carries on from here
+		}
+		if err != nil {
+			// The current binary is still in place, and shows the error in the UI.
+			slog.Error("update failed, restarting the current version", "error", err)
+		}
+		return &restartError{execPath: upd.ExecPath(), trial: newTrial}
+	}
+	if smtpErr != nil {
+		return fmt.Errorf("SMTP server: %w", smtpErr)
+	}
 	return nil
 }
 

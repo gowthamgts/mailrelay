@@ -442,6 +442,11 @@ type HTTPConfig struct {
 	ProtectMetrics bool           `json:"protect_metrics,omitempty" koanf:"protect_metrics"`
 }
 
+// UpdatesConfig controls the check for new releases.
+type UpdatesConfig struct {
+	Enabled bool `json:"enabled" koanf:"enabled"`
+}
+
 // AppConfig is the top-level configuration.
 type AppConfig struct {
 	LogLevel string        `json:"log_level" koanf:"log_level"`
@@ -451,4 +456,5 @@ type AppConfig struct {
 	Retry    RetryConfig   `json:"retry" koanf:"retry"`
 	Webhook  WebhookPolicy `json:"webhook" koanf:"webhook"`
 	WebUI    WebUIConfig   `json:"webui" koanf:"webui"`
+	Updates  UpdatesConfig `json:"updates" koanf:"updates"`
 }

@@ -56,3 +56,6 @@ webui:
   db_path: "mailrelay-dev.db"
   retention_days: 7
   raw_email_dir: "tmp/emails"
+
+updates:
+  enabled: true # no effect in dev builds, which have no version; try it with scripts/test-update.sh

@@ -84,3 +84,10 @@ webui:
   db_path: "mailrelay.db" # MAILRELAY_WEBUI__DB_PATH (Docker default: /data/mailrelay.db)
   retention_days: 7 # MAILRELAY_WEBUI__RETENTION_DAYS (0 = keep forever)
   raw_email_dir: "" # MAILRELAY_WEBUI__RAW_EMAIL_DIR (Docker default: /data/emails)
+
+# Check GitHub for a new release at startup and then daily, and show it in the
+# web UI. "Update now" replaces the binary and restarts; it needs write access
+# to the binary's directory, and isn't offered in Docker (pull the new image).
+# A new version that fails to start is rolled back, along with the database.
+updates:
+  enabled: true # MAILRELAY_UPDATES__ENABLED
