@@ -73,7 +73,7 @@ Edit the two files before starting:
 
 - `smtp.domain`: the server's mail hostname, such as `mx.example.com`. The compose file also sets `MAILRELAY_SMTP__DOMAIN`, and environment variables beat the config file, so change it there too or remove it.
 - `smtp.allowed_recipients`: only the addresses they want, such as `"*@alerts.example.com"`. If it's empty, mailrelay accepts mail for anyone.
-- `auth.spf`, `auth.dkim`, `auth.dmarc`: set all three to `log`. The example file has `enforce`, which refuses forwarded mail that fails SPF, and most hand-sent test emails, with a 550. Suggest `enforce` later, once real mail is seen passing.
+- `auth.spf`, `auth.dkim`, `auth.dmarc`: set all three to `log`. The example file has `enforce`, which refuses forwarded mail that fails SPF, and most hand-sent test emails, with a 550. Suggest `enforce` later, once real mail is seen passing; for forwarded mail, list the forwarder in `auth.arc_trusted_sealers` first.
 - `webhook.allow_private_networks`: `true` only if a webhook points at localhost, the LAN, Docker or Tailscale. While it's on, anyone who can edit rules can make requests inside the network.
 - In the compose file, uncomment the `./config.yaml:/data/config.yaml:ro` volume. Without it the whole config file is silently ignored. The container runs as a non-root user, so it must be able to read the file.
 - Remove the `/etc/timezone` mount if the host has no such file (macOS, Fedora and others).
@@ -202,7 +202,7 @@ For a real setup, finish by having the user send an email from their normal mail
 
 ## 6. Set up MCP for everyday use
 
-mailrelay can serve its own MCP tools at `/mcp`, so the user's agent can search emails, explain why one wasn't delivered, test and edit rules, and replay emails without the commands above. Offer it once delivery works, or set it up right away if the user asked for it. Releases up to 1.3.0 don't have it. Details are in `docs/mcp.md`.
+mailrelay can serve its own MCP tools at `/mcp`, so the user's agent can search emails, explain why one wasn't delivered, test and edit rules, and replay emails without the commands above. Offer it once delivery works, or set it up right away if the user asked for it. Releases up to 1.3.1 don't have it. Details are in `docs/mcp.md`.
 
 **Choose the access with the user:**
 

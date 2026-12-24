@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -303,8 +304,8 @@ func (s *server) getEmail(ctx context.Context, _ *mcp.CallToolRequest, in getEma
 				clip.cut = true
 				break
 			}
-			content, _ := base64.StdEncoding.DecodeString(a.Content)
-			out.Attachments = append(out.Attachments, attachmentView{clip.text(a.Filename, maxFieldChars), clip.text(a.ContentType, maxFieldChars), len(content)})
+			n, _ := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding, strings.NewReader(a.Content)))
+			out.Attachments = append(out.Attachments, attachmentView{clip.text(a.Filename, maxFieldChars), clip.text(a.ContentType, maxFieldChars), int(n)})
 		}
 	}
 	out.FieldsTruncated = clip.cut
@@ -338,9 +339,10 @@ func (s *server) getStats(ctx context.Context, _ *mcp.CallToolRequest, _ empty) 
 }
 
 type authSettings struct {
-	SPF   string `json:"spf"`
-	DKIM  string `json:"dkim"`
-	DMARC string `json:"dmarc"`
+	SPF               string   `json:"spf"`
+	DKIM              string   `json:"dkim"`
+	DMARC             string   `json:"dmarc"`
+	ARCTrustedSealers []string `json:"arc_trusted_sealers,omitempty" jsonschema:"forwarders whose ARC-preserved SPF and DMARC results are trusted; empty means forwarded mail uses live checks"`
 }
 
 type settingsOutput struct {
@@ -357,7 +359,12 @@ type settingsOutput struct {
 func (s *server) getSettings(context.Context, *mcp.CallToolRequest, empty) (*mcp.CallToolResult, settingsOutput, error) {
 	cfg := s.backend.Config()
 	return nil, settingsOutput{
-		Auth:                 authSettings{string(cfg.Auth.SPF), string(cfg.Auth.DKIM), string(cfg.Auth.DMARC)},
+		Auth: authSettings{
+			SPF:               string(cfg.Auth.SPF),
+			DKIM:              string(cfg.Auth.DKIM),
+			DMARC:             string(cfg.Auth.DMARC),
+			ARCTrustedSealers: slices.Clone(cfg.Auth.ARCTrustedSealers),
+		},
 		Timeout:              cfg.Retry.Timeout.Seconds(),
 		MaxRetries:           cfg.Retry.MaxRetries,
 		InitialWait:          cfg.Retry.InitialWait.Seconds(),

@@ -76,12 +76,16 @@ func (s *server) createRule(ctx context.Context, _ *mcp.CallToolRequest, in crea
 	if len(in.Match.Conditions) == 0 && !in.MatchAllEmails {
 		return nil, out, errMatchesEverything
 	}
+	headers, err := normalizeHeaders(in.Headers)
+	if err != nil {
+		return nil, out, err
+	}
 	rule := &models.RuleRecord{
 		Name:    strings.TrimSpace(in.Name),
 		Enabled: in.Enabled == nil || *in.Enabled,
 		Match:   in.Match.config(),
 		Webhook: models.WebhookConfig{
-			URL: strings.TrimSpace(in.URL), Method: method(in.Method), Headers: in.Headers,
+			URL: strings.TrimSpace(in.URL), Method: method(in.Method), Headers: headers,
 			PayloadTemplate: in.PayloadTemplate, SigningSecret: in.SigningSecret,
 			Timeout: in.Timeout, MaxRetries: in.MaxRetries, InitialWait: in.InitialWait, MaxWait: in.MaxWait,
 			RetryOnTimeout: in.RetryOnTimeout,
@@ -246,20 +250,44 @@ func (in updateRuleInput) apply(rule *models.RuleRecord) error {
 	return in.applyDestination(wh)
 }
 
+// normalizeHeaders trims header names and rejects duplicates that differ only
+// by case, which would otherwise apply in arbitrary map order.
+func normalizeHeaders(in map[string]string) (map[string]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, name := range slices.Sorted(maps.Keys(in)) {
+		trimmed := strings.TrimSpace(name)
+		lower := strings.ToLower(trimmed)
+		if seen[lower] {
+			return nil, fmt.Errorf("duplicate header %q (header names are case-insensitive)", trimmed)
+		}
+		seen[lower] = true
+		out[trimmed] = in[name]
+	}
+	return out, nil
+}
+
 // applyDestination changes the URL, headers and signing secret. Saved values may
 // be credentials that the caller can't see, so they never move to a new URL
 // unless the caller supplies them again. That holds within a host too, since
 // paths on a shared host such as ntfy.sh belong to different people.
 func (in updateRuleInput) applyDestination(wh *models.WebhookConfig) error {
-	headers := make(map[string]string, len(wh.Headers)+len(in.SetHeaders))
+	setHeaders, err := normalizeHeaders(in.SetHeaders)
+	if err != nil {
+		return err
+	}
+	headers := make(map[string]string, len(wh.Headers)+len(setHeaders))
 	for name, value := range wh.Headers {
 		if !slices.ContainsFunc(in.RemoveHeaders, func(r string) bool { return strings.EqualFold(strings.TrimSpace(r), name) }) {
 			headers[name] = value
 		}
 	}
-	for name := range in.SetHeaders {
+	for name := range setHeaders {
 		for old := range headers {
-			if strings.EqualFold(old, strings.TrimSpace(name)) {
+			if strings.EqualFold(old, name) {
 				delete(headers, old)
 			}
 		}
@@ -289,8 +317,8 @@ func (in updateRuleInput) applyDestination(wh *models.WebhookConfig) error {
 	if in.SigningSecret != nil {
 		wh.SigningSecret = *in.SigningSecret
 	}
-	for name, value := range in.SetHeaders {
-		headers[strings.TrimSpace(name)] = value
+	for name, value := range setHeaders {
+		headers[name] = value
 	}
 	if len(headers) == 0 {
 		headers = nil

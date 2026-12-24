@@ -38,7 +38,7 @@ func (b *fakeBackend) RulesLock() sync.Locker          { return &b.lock }
 func (b *fakeBackend) LoadRules(context.Context) error { b.loads++; return b.err }
 func (b *fakeBackend) Config() models.AppConfig {
 	return models.AppConfig{
-		Auth:  models.AuthConfig{SPF: models.AuthModeEnforce, DKIM: models.AuthModeLog, DMARC: models.AuthModeOff},
+		Auth:  models.AuthConfig{SPF: models.AuthModeEnforce, DKIM: models.AuthModeLog, DMARC: models.AuthModeOff, ARCTrustedSealers: []string{"google.com"}},
 		Retry: models.RetryConfig{MaxRetries: 3, InitialWait: 500 * time.Millisecond},
 		WebUI: models.WebUIConfig{RetentionDays: 7},
 		MCP:   bothTokens(),
@@ -389,7 +389,7 @@ func TestReadEmails(t *testing.T) {
 		t.Errorf("limited search = %+v", found)
 	}
 	var settings settingsOutput
-	if text := h.call(session, "get_settings", nil, &settings); strings.Contains(text, "token") || settings.Auth.SPF != "enforce" || settings.InitialWait != 0.5 || settings.RetentionDays != 7 {
+	if text := h.call(session, "get_settings", nil, &settings); strings.Contains(text, "token") || settings.Auth.SPF != "enforce" || !slices.Equal(settings.Auth.ARCTrustedSealers, []string{"google.com"}) || settings.InitialWait != 0.5 || settings.RetentionDays != 7 {
 		t.Errorf("settings = %s", text)
 	}
 	for _, args := range []map[string]any{{"status": "lost"}, {"limit": 1000}, {"offset": -1}} {
@@ -492,12 +492,13 @@ func TestCreateRule(t *testing.T) {
 	}
 
 	for name, changes := range map[string]map[string]any{
-		"catch-all":    {"match": map[string]any{"conditions": []any{}}},
-		"bad url":      {"url": "file:///etc/passwd"},
-		"hidden url":   {"url": "https://hooks.example.com/[hidden]"},
-		"bad template": {"payload_template": "{{ .Nope"},
-		"bad operator": {"match": map[string]any{"conditions": []map[string]any{{"field": "subject", "operator": "like", "pattern": "x"}}}},
-		"unknown key":  {"webhook": "https://example.com"},
+		"catch-all":         {"match": map[string]any{"conditions": []any{}}},
+		"bad url":           {"url": "file:///etc/passwd"},
+		"hidden url":        {"url": "https://hooks.example.com/[hidden]"},
+		"bad template":      {"payload_template": "{{ .Nope"},
+		"bad operator":      {"match": map[string]any{"conditions": []map[string]any{{"field": "subject", "operator": "like", "pattern": "x"}}}},
+		"unknown key":       {"webhook": "https://example.com"},
+		"duplicate headers": {"headers": map[string]any{"Authorization": "a", "authorization": "b"}},
 	} {
 		if text, isErr := h.try(session, "create_rule", args(changes)); !isErr {
 			t.Errorf("%s accepted: %s", name, text)
@@ -521,8 +522,9 @@ func TestCreateRule(t *testing.T) {
 	}
 	h.call(session, "create_rule", args(map[string]any{
 		"name": "everything", "match": map[string]any{"conditions": []any{}}, "match_all_emails": true, "enabled": false,
+		"headers": map[string]any{" X-Custom ": "val"},
 	}), &out)
-	if r := h.rule(out.Rule.ID); r.Enabled || r.Position != 1 {
+	if r := h.rule(out.Rule.ID); r.Enabled || r.Position != 1 || r.Webhook.Headers["X-Custom"] != "val" {
 		t.Errorf("catch-all = %+v", r)
 	}
 }
@@ -588,10 +590,11 @@ func TestUpdateRule(t *testing.T) {
 	}
 
 	for name, args := range map[string]map[string]any{
-		"catch-all":      {"match": map[string]any{"conditions": []any{}}},
-		"hidden header":  {"set_headers": map[string]any{"Authorization": "[hidden]"}},
-		"unknown global": {"use_global": []string{"everything"}},
-		"empty name":     {"name": " "},
+		"catch-all":         {"match": map[string]any{"conditions": []any{}}},
+		"hidden header":     {"set_headers": map[string]any{"Authorization": "[hidden]"}},
+		"duplicate headers": {"set_headers": map[string]any{"X-One": "a", " x-one ": "b"}},
+		"unknown global":    {"use_global": []string{"everything"}},
+		"empty name":        {"name": " "},
 	} {
 		if text, isErr := update(args); !isErr {
 			t.Errorf("%s accepted: %s", name, text)

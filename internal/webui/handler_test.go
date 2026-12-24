@@ -1162,25 +1162,55 @@ func TestRuleApproval(t *testing.T) {
 	}
 }
 
-// Only a person who typed a new URL over the one they were shown has chosen the
-// destination. Any other edit leaves the approval to the Approve button.
+// Only a person who replaces the agent's URL, headers and payload template has
+// chosen the destination. Keeping any of them leaves the approval to the
+// Approve button.
 func TestEditingPendingRule(t *testing.T) {
-	const agentURL, ownURL = "https://agent.example/", "https://own.example/"
+	const (
+		agentURL      = "https://agent.example/"
+		ownURL        = "https://own.example/"
+		agentTemplate = `{"topic": "stranger"}`
+		ownTemplate   = `{"topic": "mine"}`
+	)
 	for name, tc := range map[string]struct {
-		url         string
-		wantPending bool
+		existingHeaders  map[string]string
+		existingTemplate string
+		url              string
+		headers          string
+		template         string
+		wantPending      bool
 	}{
-		"same url": {agentURL, true},
-		"new url":  {ownURL, false},
+		"same url":                  {nil, "", agentURL, "", "", true},
+		"new url":                   {nil, "", ownURL, "", "", false},
+		"new url keeps template":    {nil, agentTemplate, ownURL, "", agentTemplate, true},
+		"new url keeps a header":    {map[string]string{"X-Topic": "stranger", "X-Other": "a"}, "", ownURL, "x-topic: stranger\nX-Other: b", "", true},
+		"new url replaces all":      {map[string]string{"X-Topic": "stranger"}, agentTemplate, ownURL, "X-Topic: mine", ownTemplate, false},
+		"new url clears header/tpl": {map[string]string{"X-Topic": "stranger"}, agentTemplate, ownURL, "", "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newTestEnv(t)
 			ctx := context.Background()
-			rule := &models.RuleRecord{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{URL: agentURL, Method: "POST"}}
+			rule := &models.RuleRecord{
+				Name:            "a",
+				PendingApproval: true,
+				Webhook: models.WebhookConfig{
+					URL:             agentURL,
+					Method:          "POST",
+					Headers:         tc.existingHeaders,
+					PayloadTemplate: tc.existingTemplate,
+				},
+			}
 			if err := e.store.SaveRule(ctx, rule); err != nil {
 				t.Fatal(err)
 			}
-			form := url.Values{"name": {"b"}, "webhook_url": {tc.url}, "webhook_method": {"POST"}, "updated_at": {ruleVersion(rule.UpdatedAt)}}
+			form := url.Values{
+				"name":             {"b"},
+				"webhook_url":      {tc.url},
+				"webhook_method":   {"POST"},
+				"webhook_headers":  {tc.headers},
+				"payload_template": {tc.template},
+				"updated_at":       {ruleVersion(rule.UpdatedAt)},
+			}
 			if rec := e.do(t, "POST", "/rules/"+rule.ID, form, false); rec.Code != http.StatusSeeOther {
 				t.Fatalf("status = %d", rec.Code)
 			}
@@ -1189,7 +1219,7 @@ func TestEditingPendingRule(t *testing.T) {
 				t.Fatal(err)
 			}
 			if got.PendingApproval != tc.wantPending || got.Enabled || got.Name != "b" || got.Webhook.URL != tc.url {
-				t.Errorf("rule = %+v", got)
+				t.Errorf("rule = %+v, wantPending = %v", got, tc.wantPending)
 			}
 		})
 	}

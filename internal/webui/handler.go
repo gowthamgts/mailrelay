@@ -1100,9 +1100,10 @@ func (h *Handler) handleRuleUpdate(w http.ResponseWriter, r *http.Request) {
 	existing.Name = rule.Name
 	existing.Match = rule.Match
 	rule.Webhook.SigningSecret = ruleSigningSecret(r, existing.Webhook.SigningSecret)
-	// Someone who replaces an agent's URL has chosen the destination, so there is
-	// nothing left to approve; the rule stays paused.
-	if rule.Webhook.URL != existing.Webhook.URL {
+	// Someone who replaces the agent's URL, headers and payload template has
+	// chosen the destination, so there is nothing left to approve; the rule
+	// stays paused. Keeping any of them leaves the approval pending.
+	if existing.PendingApproval && !keepsAgentDestination(existing.Webhook, rule.Webhook) {
 		existing.PendingApproval = false
 	}
 	existing.Webhook = rule.Webhook
@@ -1112,7 +1113,7 @@ func (h *Handler) handleRuleUpdate(w http.ResponseWriter, r *http.Request) {
 			unlock()
 			rule.ID = id
 			// Keep the version the form was opened with; see sameRuleVersion.
-			rule.UpdatedAt, _ = time.Parse(time.RFC3339Nano, r.FormValue("updated_at"))
+			rule.UpdatedAt = existing.UpdatedAt
 			h.renderRulesWithError(w, r, "A rule with this name already exists.", rule, true)
 			return
 		}
@@ -1213,6 +1214,25 @@ func (h *Handler) handleRuleApprove(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Redirect(w, r, "/rules", http.StatusSeeOther)
+}
+
+// keepsAgentDestination reports whether updated still carries the URL, payload
+// template or any header value from an unapproved webhook set by an agent.
+func keepsAgentDestination(existing, updated models.WebhookConfig) bool {
+	if updated.URL == existing.URL {
+		return true
+	}
+	if existing.PayloadTemplate != "" && updated.PayloadTemplate == existing.PayloadTemplate {
+		return true
+	}
+	for k, v := range existing.Headers {
+		for uk, uv := range updated.Headers {
+			if strings.EqualFold(uk, k) && uv == v {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // sameRuleVersion reports whether a form was rendered from the rule as it is now.
