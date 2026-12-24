@@ -111,17 +111,8 @@ type Updater struct {
 	failure       string
 }
 
-// New creates an updater for the running version. The executable's path is
-// resolved here, because after an update the OS may report the replaced file.
-func New(version, releaseURL string) (*Updater, error) {
-	execPath, err := executable()
-	if err != nil {
-		return nil, err
-	}
-	return newUpdater(version, releaseURL, execPath), nil
-}
-
-func executable() (string, error) {
+// Executable returns the path of the running binary with symlinks resolved.
+func Executable() (string, error) {
 	path, err := os.Executable()
 	if err != nil {
 		return "", fmt.Errorf("locating executable: %w", err)
@@ -132,7 +123,9 @@ func executable() (string, error) {
 	return path, nil
 }
 
-func newUpdater(version, releaseURL, execPath string) *Updater {
+// New creates an updater that replaces the binary at execPath, which is running
+// the given version.
+func New(version, releaseURL, execPath string) *Updater {
 	u := &Updater{
 		version:     version,
 		releaseURL:  releaseURL,
@@ -160,11 +153,8 @@ func IsRelease(version string) bool {
 	return ok && !strings.Contains(version, "SNAPSHOT")
 }
 
-// ExecPath is the path of the binary that updates replace.
-func (u *Updater) ExecPath() string { return u.execPath }
-
 // Restart receives a value once a new binary is staged. The caller should shut
-// down, call Apply and execute ExecPath.
+// down, call Apply and execute the binary.
 func (u *Updater) Restart() <-chan struct{} { return u.restart }
 
 // Status returns a snapshot of the current status.

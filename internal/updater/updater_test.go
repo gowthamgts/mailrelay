@@ -57,7 +57,10 @@ type fakeRelease struct {
 	version  string // reported by the script
 	checksum string // overrides the real one
 	entry    string // file name in the archive
+	script   string // overrides the whole script
+	raw      string // overrides the archive
 	noAsset  bool
+	missing  string // path that returns 404
 }
 
 func (f fakeRelease) serve(t *testing.T) string {
@@ -70,6 +73,9 @@ func (f fakeRelease) serve(t *testing.T) string {
 		f.entry = binaryName
 	}
 	script := fmt.Sprintf("#!/bin/sh\necho \"mailrelay %s (commit abc, built now)\"\n", f.version)
+	if f.script != "" {
+		script = f.script
+	}
 
 	var archive bytes.Buffer
 	gz := gzip.NewWriter(&archive)
@@ -82,12 +88,22 @@ func (f fakeRelease) serve(t *testing.T) string {
 	}
 	tw.Close()
 	gz.Close()
+	if f.raw != "" {
+		archive.Reset()
+		archive.WriteString(f.raw)
+	}
 	if f.checksum == "" {
 		f.checksum = fmt.Sprintf("%x", sha256.Sum256(archive.Bytes()))
 	}
 
 	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == f.missing {
+			http.NotFound(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	name := archiveName(tag)
 	mux.HandleFunc("/latest", func(w http.ResponseWriter, r *http.Request) {
@@ -113,7 +129,7 @@ func newTestUpdater(t *testing.T, releaseURL string) *Updater {
 	if err := os.WriteFile(execPath, []byte("old binary"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	u := newUpdater("1.0.0", releaseURL, execPath)
+	u := New("1.0.0", releaseURL, execPath)
 	u.inContainer = func() bool { return false }
 	return u
 }
@@ -204,6 +220,10 @@ func TestUpdate_FailureKeepsCurrentBinary(t *testing.T) {
 	}{
 		"checksum mismatch": {fakeRelease{checksum: strings.Repeat("0", 64)}, "checksum mismatch"},
 		"wrong version":     {fakeRelease{version: "1.9.9"}, "unexpected version"},
+		"not an archive":    {fakeRelease{raw: "<html>"}, "extracting"},
+		"doesn't run":       {fakeRelease{script: "#!/bin/sh\nexit 1\n"}, "doesn't run"},
+		"no archive":        {fakeRelease{missing: "/archive"}, "404"},
+		"no checksums":      {fakeRelease{missing: "/checksums"}, "downloading checksums"},
 		"no binary":         {fakeRelease{entry: "something-else"}, "no mailrelay binary"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -291,5 +311,99 @@ func TestGet_SizeLimit(t *testing.T) {
 	}
 	if b, err := u.get(context.Background(), srv.URL, 11); err != nil || len(b) != 11 {
 		t.Errorf("get = %d bytes, %v", len(b), err)
+	}
+}
+
+func TestUpdate_BackupFailureKeepsCurrentBinary(t *testing.T) {
+	u := newTestUpdater(t, fakeRelease{}.serve(t))
+	if err := u.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(backupPath(u.execPath), "in-the-way"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.install(context.Background()); err == nil || !strings.Contains(err.Error(), "backing up") {
+		t.Errorf("install = %v", err)
+	}
+	if got := readFile(t, u.execPath); got != "old binary" {
+		t.Errorf("binary = %q", got)
+	}
+	if got := readFile(t, stagedPath(u.execPath)); got != "<missing>" {
+		t.Errorf("staged binary = %q", got)
+	}
+}
+
+func TestFindChecksum(t *testing.T) {
+	sums := []byte("AB12  a.tar.gz\nmalformed\n")
+	if got, err := findChecksum(sums, "a.tar.gz"); err != nil || got != "ab12" {
+		t.Errorf("findChecksum = %q, %v", got, err)
+	}
+	if _, err := findChecksum(sums, "b.tar.gz"); err == nil {
+		t.Error("expected an error for an unlisted file")
+	}
+}
+
+// A failed check must not stop mailrelay from checking again or shutting down.
+func TestRun_SurvivesFailedChecks(t *testing.T) {
+	requests := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		requests <- struct{}{}
+	}))
+	defer srv.Close()
+	u := newTestUpdater(t, srv.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { u.Run(ctx); close(done) }()
+	<-requests
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("Run gave up after a failed check")
+	default:
+	}
+	cancel()
+	<-done
+}
+
+func TestRun_StopsDuringCheck(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	newTestUpdater(t, srv.URL).Run(ctx)
+}
+
+// The release the user clicked on stays the one that gets installed.
+func TestCheck_LeavesRequestedUpdateAlone(t *testing.T) {
+	u := newTestUpdater(t, fakeRelease{}.serve(t))
+	if err := u.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	requested := u.release
+	if err := u.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if u.release != requested || u.Status().State != StateUpdating {
+		t.Errorf("check replaced the requested update: %+v", u.Status())
+	}
+}
+
+func TestInContainer_Kubernetes(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+	if !inContainer() {
+		t.Error("Kubernetes not detected")
+	}
+}
+
+func TestExecutable(t *testing.T) {
+	path, err := Executable()
+	if err != nil || !filepath.IsAbs(path) {
+		t.Errorf("Executable = %q, %v", path, err)
 	}
 }

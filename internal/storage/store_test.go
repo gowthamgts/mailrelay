@@ -857,6 +857,15 @@ func TestSnapshot(t *testing.T) {
 	if err := store.Snapshot(ctx, path); err == nil {
 		t.Error("overwrote an existing file")
 	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	partial := filepath.Join(dir, "partial.db")
+	if err := store.Snapshot(canceled, partial); err == nil {
+		t.Error("expected an error when canceled")
+	}
+	if _, err := os.Stat(partial); !os.IsNotExist(err) {
+		t.Errorf("failed snapshot left behind: %v", err)
+	}
 	if err := store.SaveEmail(ctx, &models.EmailRecord{ID: "after", Status: models.EmailStatusDropped}); err != nil {
 		t.Fatal(err)
 	}

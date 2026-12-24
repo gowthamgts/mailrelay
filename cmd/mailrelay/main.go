@@ -42,6 +42,12 @@ var (
 	releaseURL = updater.DefaultReleaseURL
 )
 
+// Replaced in tests, which can't swap or restart their own binary.
+var (
+	executable = updater.Executable
+	execve     = syscall.Exec
+)
+
 // restartError is returned by run to replace the process with the binary at
 // execPath, after an update or its rollback, once everything has shut down.
 type restartError struct {
@@ -65,21 +71,26 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	err := run(ctx, os.Args[1:], os.Stdout)
-	var restart *restartError
-	for errors.As(err, &restart) {
-		// Replacing the process keeps the PID, so service managers and terminals
-		// don't notice. Exec only returns on failure.
-		err = fmt.Errorf("restarting after an update: %w", syscall.Exec(restart.execPath, os.Args, os.Environ()))
-		if restart.trial != nil {
-			err = rollBack(restart.trial, err)
-		}
-	}
-	if err != nil {
+	if err := restartIfAsked(run(ctx, os.Args[1:], os.Stdout)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		stop()
 		os.Exit(1)
 	}
+}
+
+// restartIfAsked replaces the process if err is a *restartError, and returns
+// any other error. A new version that can't be executed is rolled back.
+func restartIfAsked(err error) error {
+	var restart *restartError
+	for errors.As(err, &restart) {
+		// Replacing the process keeps the PID, so service managers and terminals
+		// don't notice. Exec only returns on failure.
+		err = fmt.Errorf("restarting after an update: %w", execve(restart.execPath, os.Args, os.Environ()))
+		if restart.trial != nil {
+			err = rollBack(restart.trial, err)
+		}
+	}
+	return err
 }
 
 // run handles the command line and starts mailrelay. If it is the first start
@@ -112,7 +123,12 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		return transferRules(ctx, cfg, *exportPath, *importPath, *replace, stdout)
 	}
 
-	trial, err := updater.StartTrial(version)
+	// Resolved now, because after an update the OS may report the replaced file.
+	execPath, err := executable()
+	if err != nil {
+		slog.Warn("updates are unavailable", "error", err)
+	}
+	trial, err := updater.StartTrial(version, execPath)
 	if err != nil {
 		return fmt.Errorf("checking for a finished update: %w", err)
 	}
@@ -120,7 +136,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		if parseErr != nil {
 			return parseErr
 		}
-		return serve(ctx, *configPath, stdout, nil)
+		return serve(ctx, *configPath, execPath, stdout, nil)
 	}
 
 	if trial.Crashed {
@@ -129,7 +145,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	if parseErr != nil {
 		return rollBack(trial, parseErr)
 	}
-	err = serve(ctx, *configPath, stdout, trial)
+	err = serve(ctx, *configPath, execPath, stdout, trial)
 	switch {
 	case trial.Confirmed():
 		return err
@@ -144,7 +160,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 // serve runs the servers until ctx is cancelled, the SMTP server fails or an
 // update is ready, in which case it returns a *restartError. A trial, if any, is
 // confirmed once startup has succeeded, before any connection is accepted.
-func serve(ctx context.Context, configPath string, stdout io.Writer, trial *updater.Trial) error {
+func serve(ctx context.Context, configPath, execPath string, stdout io.Writer, trial *updater.Trial) error {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
@@ -263,13 +279,10 @@ func serve(ctx context.Context, configPath string, stdout io.Writer, trial *upda
 	var upd *updater.Updater
 	var updated <-chan struct{}
 	if uiHandler != nil {
-		if cfg.Updates.Enabled && updater.IsRelease(version) {
-			if upd, err = updater.New(version, releaseURL); err != nil {
-				slog.Warn("update checks are unavailable", "error", err)
-			} else {
-				uiHandler.SetUpdater(upd)
-				updated = upd.Restart()
-			}
+		if cfg.Updates.Enabled && updater.IsRelease(version) && execPath != "" {
+			upd = updater.New(version, releaseURL, execPath)
+			uiHandler.SetUpdater(upd)
+			updated = upd.Restart()
 		}
 
 		uiHandler.Register(httpMux)
@@ -420,7 +433,7 @@ func serve(ctx context.Context, configPath string, stdout io.Writer, trial *upda
 			// The current binary is still in place, and shows the error in the UI.
 			slog.Error("update failed, restarting the current version", "error", err)
 		}
-		return &restartError{execPath: upd.ExecPath(), trial: newTrial}
+		return &restartError{execPath: execPath, trial: newTrial}
 	}
 	if smtpErr != nil {
 		return fmt.Errorf("SMTP server: %w", smtpErr)

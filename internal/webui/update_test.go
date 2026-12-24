@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func TestUpdate_Off(t *testing.T) {
 }
 
 func TestUpdate_Banner(t *testing.T) {
-	// Without assets the update is manual, so nothing here can touch the test binary.
+	// Without assets the update is manual.
 	tag := "v1.0.0"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"tag_name": tag, "html_url": "https://example.com/release"})
@@ -35,10 +36,7 @@ func TestUpdate_Banner(t *testing.T) {
 	start := func(t *testing.T) *testEnv {
 		t.Helper()
 		env := newTestEnv(t)
-		u, err := updater.New("1.0.0", srv.URL)
-		if err != nil {
-			t.Fatal(err)
-		}
+		u := updater.New("1.0.0", srv.URL, filepath.Join(t.TempDir(), "mailrelay"))
 		env.h.SetUpdater(u)
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)

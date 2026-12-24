@@ -154,16 +154,7 @@ type Trial struct {
 
 // StartTrial returns the trial that the running version is on, or nil. Problems
 // that can't affect a trial are only logged, so they never keep mailrelay down.
-func StartTrial(version string) (*Trial, error) {
-	execPath, err := executable()
-	if err != nil {
-		slog.Debug("can't look for a finished update", "error", err)
-		return nil, nil
-	}
-	return startTrial(version, execPath)
-}
-
-func startTrial(version, execPath string) (*Trial, error) {
+func StartTrial(version, execPath string) (*Trial, error) {
 	rec, err := readRecord(execPath)
 	if err != nil {
 		slog.Warn("couldn't read the last update's result", "error", err)

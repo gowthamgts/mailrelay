@@ -54,7 +54,7 @@ func applied(t *testing.T) (u *Updater, dbPath string) {
 
 func mustStart(t *testing.T, version, execPath string) *Trial {
 	t.Helper()
-	trial, err := startTrial(version, execPath)
+	trial, err := StartTrial(version, execPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestTrial_Rollback(t *testing.T) {
 	if trial := mustStart(t, "1.0.0", u.execPath); trial != nil {
 		t.Errorf("old version is on trial: %+v", trial)
 	}
-	old := newUpdater("1.0.0", fakeRelease{}.serve(t), u.execPath)
+	old := New("1.0.0", fakeRelease{}.serve(t), u.execPath)
 	old.inContainer = u.inContainer
 	for _, when := range []string{"at startup", "after a check"} {
 		if s := old.Status(); s.State != StateFailed || !strings.Contains(s.Error, "boom") {
@@ -190,7 +190,7 @@ func TestTrial_OldBinaryRestoredByHand(t *testing.T) {
 	if got := readFile(t, dbPath); got != "newer mail" {
 		t.Errorf("database = %q", got)
 	}
-	if s := newUpdater("1.0.0", "", u.execPath).Status(); s.State != StateFailed {
+	if s := New("1.0.0", "", u.execPath).Status(); s.State != StateFailed {
 		t.Errorf("status = %+v", s)
 	}
 }
@@ -225,7 +225,86 @@ func TestApply_SnapshotFailureKeepsCurrentVersion(t *testing.T) {
 	if got := readFile(t, stagedPath(u.execPath)); got != "<missing>" {
 		t.Errorf("staged binary = %q", got)
 	}
-	if s := newUpdater("1.0.0", "", u.execPath).Status(); s.State != StateFailed || !strings.Contains(s.Error, "disk full") {
+	if s := New("1.0.0", "", u.execPath).Status(); s.State != StateFailed || !strings.Contains(s.Error, "disk full") {
 		t.Errorf("status = %+v", s)
+	}
+}
+
+func TestApply_FailuresKeepCurrentVersion(t *testing.T) {
+	for name, breakIt := range map[string]func(u *Updater, dbPath string) error{
+		"no database":         func(_ *Updater, dbPath string) error { return os.Remove(dbPath) },
+		"no staged binary":    func(u *Updater, _ string) error { return os.Remove(stagedPath(u.execPath)) },
+		"snapshot in the way": func(_ *Updater, dbPath string) error { return os.MkdirAll(dbPath+".pre-update/x", 0o755) },
+		"record in the way":   func(u *Updater, _ string) error { return os.MkdirAll(recordPath(u.execPath)+"/x", 0o755) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := newTestUpdater(t, "http://127.0.0.1:0")
+			u.status.Latest = "2.0.0"
+			dbPath := filepath.Join(t.TempDir(), "mail.db")
+			os.WriteFile(dbPath, []byte("old data"), 0o600)
+			os.WriteFile(stagedPath(u.execPath), []byte("new binary"), 0o700)
+			if err := breakIt(u, dbPath); err != nil {
+				t.Fatal(err)
+			}
+			if trial, err := u.Apply(dbPath, copyTo(dbPath)); err == nil || trial != nil {
+				t.Fatalf("Apply = %v, %v", trial, err)
+			}
+			if got := readFile(t, u.execPath); got != "old binary" {
+				t.Errorf("binary = %q", got)
+			}
+			// Whatever went wrong, the current version must be able to start.
+			if trial := mustStart(t, "1.0.0", u.execPath); trial != nil {
+				t.Errorf("trial = %+v", trial)
+			}
+		})
+	}
+}
+
+func TestTrial_RollbackStopsIfDatabaseCantBeRestored(t *testing.T) {
+	u, dbPath := applied(t)
+	trial := mustStart(t, "2.0.0", u.execPath)
+	if err := os.MkdirAll(dbPath+".failed-update/x", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := trial.Rollback(errors.New("boom")); err == nil || !strings.Contains(err.Error(), "restoring the database") {
+		t.Errorf("Rollback = %v", err)
+	}
+	// The old version must not run on a database that the new one has changed.
+	if got := readFile(t, u.execPath); got != "new binary" {
+		t.Errorf("binary = %q", got)
+	}
+	if got := readFile(t, dbPath+".pre-update"); got != "old data" {
+		t.Errorf("snapshot = %q", got)
+	}
+}
+
+func TestTrial_ConfirmWithStuckSnapshot(t *testing.T) {
+	u, dbPath := applied(t)
+	trial := mustStart(t, "2.0.0", u.execPath)
+	os.Remove(dbPath + ".pre-update")
+	os.MkdirAll(dbPath+".pre-update/x", 0o755)
+	if err := trial.Confirm(); err != nil || !trial.Confirmed() {
+		t.Errorf("Confirm = %v", err)
+	}
+	if trial := mustStart(t, "2.0.0", u.execPath); trial != nil {
+		t.Error("still on trial")
+	}
+}
+
+// Without a record of this start, a crash couldn't be told apart later.
+func TestStartTrial_ReadOnlyDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	u, _ := applied(t)
+	dir := filepath.Dir(u.execPath)
+	os.Chmod(dir, 0o500)
+	defer os.Chmod(dir, 0o700)
+	if trial, err := StartTrial("2.0.0", u.execPath); err == nil {
+		t.Errorf("StartTrial = %+v, want an error", trial)
+	}
+	// For the old version it makes no difference, so it has to start.
+	if trial, err := StartTrial("1.0.0", u.execPath); err != nil || trial != nil {
+		t.Errorf("StartTrial for the old version = %+v, %v", trial, err)
 	}
 }
