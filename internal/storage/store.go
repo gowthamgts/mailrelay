@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -641,6 +642,23 @@ func (s *Store) LoadSettings(ctx context.Context) (*models.AppConfig, error) {
 		return nil, fmt.Errorf("unmarshalling settings: %w", err)
 	}
 	return &cfg, nil
+}
+
+// Snapshot writes a consistent copy of the database to path, which must not exist.
+func (s *Store) Snapshot(ctx context.Context, path string) error {
+	// Create the file first: SQLite would make it world-readable, and it holds emails.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
+		os.Remove(path)
+		return err
+	}
+	return nil
 }
 
 func nullString(b []byte) sql.NullString {

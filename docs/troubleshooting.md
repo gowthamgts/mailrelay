@@ -99,6 +99,13 @@ Once you click Save on the **Settings** page, those values (log level, auth chec
 
 In Docker, `http.addr`, `webui.db_path` and `webui.raw_email_dir` are set by the image's env vars, which beat the config file. Set the matching `MAILRELAY_` variable instead.
 
+## An update failed or isn't offered
+
+- **No banner:** the check runs at startup and then daily, and is retried hourly if it fails (look for `update check failed` in the logs). It needs HTTPS access to `api.github.com`; downloads also use `github.com` and `*.githubusercontent.com`. Builds you compile yourself never check.
+- **No Update now button:** the banner says why. See [one-click updates](self-hosting.md#one-click-updates).
+- **"Update failed":** the banner and logs have the reason, and the current version keeps running. If it says the new version couldn't start, mailrelay [rolled back](self-hosting.md#one-click-updates) the binary and database. **Try again** starts over.
+- **mailrelay doesn't come back:** if the new version crashed, start mailrelay again and it rolls back by itself. If that doesn't help, check its logs, move `mailrelay.old` over `mailrelay` in the binary's directory and, if `mailrelay.db.pre-update` exists, move it over the database after deleting the database's `-wal` and `-shm` files. Then start it.
+
 ## More detail in the logs
 
 Set `log_level: debug` (or change it on the Settings page) for per-connection and per-rule logs. With Docker: `docker compose logs -f mailrelay`. With systemd: `journalctl -u mailrelay -f`.

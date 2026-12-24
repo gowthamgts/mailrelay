@@ -197,6 +197,7 @@ Settings are layered: built-in defaults, then an optional config file (YAML, JSO
 | `retry.max_retries` / `retry.timeout` | `3` / `30s` |
 | `webhook.workers` / `webhook.shutdown_timeout` | `4` / `30s` |
 | `webhook.allow_private_networks` | `false` (blocks localhost, LAN, Docker, Tailscale and metadata addresses) |
+| `updates.enabled` | `true` (checks GitHub daily for a new release and shows it in the web UI) |
 
 Retry, auth mode, log level and retention can also be changed at runtime on the **Settings** page.
 
@@ -224,11 +225,14 @@ mailrelay verifies the signatures of every ARC chain, but uses its SPF and DMARC
 
 `mailrelay -version` prints the build version.
 
+**Updates.** mailrelay checks GitHub for a new release at startup and then daily, and shows a banner at the top of the web UI when there is one. **Update now** downloads the release, verifies its checksum, replaces the binary and restarts. If the new version fails to start, mailrelay goes back to the previous binary and database by itself. This needs a binary install whose directory mailrelay can write to; see [one-click updates](docs/self-hosting.md#one-click-updates). In Docker the banner only tells you to pull the new image. The check sends no information about your install. Set `updates.enabled: false` to turn it all off.
+
 ## Development
 
 ```bash
 just dev        # run with config.dev.yaml (SMTP on :2525, UI on :2623)
 just dev-test   # send a batch of sample emails with swaks
+just dev-update # try the update banner against a fake local release
 just test
 just docs       # preview the docs site (README.md + docs/) on :4321
 ```

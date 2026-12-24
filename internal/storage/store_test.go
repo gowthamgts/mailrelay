@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -832,5 +833,48 @@ func TestRuleOperatorsPersist(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.Match.Conditions, conds) {
 		t.Errorf("conditions = %+v, want %+v", got.Match.Conditions, conds)
+	}
+}
+
+func TestSnapshot(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "mail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.SaveEmail(ctx, &models.EmailRecord{ID: "before", Status: models.EmailStatusDropped}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "it's a snapshot.db")
+	if err := store.Snapshot(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("snapshot mode = %v, %v", info.Mode(), err)
+	}
+	if err := store.Snapshot(ctx, path); err == nil {
+		t.Error("overwrote an existing file")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	partial := filepath.Join(dir, "partial.db")
+	if err := store.Snapshot(canceled, partial); err == nil {
+		t.Error("expected an error when canceled")
+	}
+	if _, err := os.Stat(partial); !os.IsNotExist(err) {
+		t.Errorf("failed snapshot left behind: %v", err)
+	}
+	if err := store.SaveEmail(ctx, &models.EmailRecord{ID: "after", Status: models.EmailStatusDropped}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	if ids, err := snap.AllEmailIDs(ctx); err != nil || len(ids) != 1 || ids[0] != "before" {
+		t.Errorf("snapshot emails = %v, %v", ids, err)
 	}
 }

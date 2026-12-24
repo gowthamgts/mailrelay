@@ -318,3 +318,18 @@ func TestLoad_ARCTrustedSealers(t *testing.T) {
 		t.Errorf("ARCTrustedSealers = %q", got)
 	}
 }
+
+func TestLoad_Updates(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.yaml")
+	cfg, err := Load(missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Updates.Enabled {
+		t.Error("updates should be on by default")
+	}
+	t.Setenv("MAILRELAY_UPDATES__ENABLED", "false")
+	if cfg, err = Load(missing); err != nil || cfg.Updates.Enabled {
+		t.Errorf("updates not turned off by the environment: %+v, %v", cfg, err)
+	}
+}

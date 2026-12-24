@@ -113,6 +113,7 @@ func defaults() *models.AppConfig {
 			DBPath:        "mailrelay.db",
 			RetentionDays: 7,
 		},
+		Updates: models.UpdatesConfig{Enabled: true},
 	}
 }
 
