@@ -1097,6 +1097,7 @@ func (h *Handler) handleRuleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	opened := existing.UpdatedAt // UpdateRule changes it, even when it fails
 	existing.Name = rule.Name
 	existing.Match = rule.Match
 	rule.Webhook.SigningSecret = ruleSigningSecret(r, existing.Webhook.SigningSecret)
@@ -1113,7 +1114,7 @@ func (h *Handler) handleRuleUpdate(w http.ResponseWriter, r *http.Request) {
 			unlock()
 			rule.ID = id
 			// Keep the version the form was opened with; see sameRuleVersion.
-			rule.UpdatedAt = existing.UpdatedAt
+			rule.UpdatedAt = opened
 			h.renderRulesWithError(w, r, "A rule with this name already exists.", rule, true)
 			return
 		}
@@ -1222,17 +1223,23 @@ func keepsAgentDestination(existing, updated models.WebhookConfig) bool {
 	if updated.URL == existing.URL {
 		return true
 	}
-	if existing.PayloadTemplate != "" && updated.PayloadTemplate == existing.PayloadTemplate {
+	if tmpl := formText(existing.PayloadTemplate); tmpl != "" && formText(updated.PayloadTemplate) == tmpl {
 		return true
 	}
 	for k, v := range existing.Headers {
 		for uk, uv := range updated.Headers {
-			if strings.EqualFold(uk, k) && uv == v {
+			if strings.EqualFold(uk, k) && formText(uv) == formText(v) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// formText removes the differences that submitting a form makes to unchanged
+// text: browsers send line breaks as CRLF, and parseRuleForm trims header values.
+func formText(s string) string {
+	return strings.TrimSpace(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s))
 }
 
 // sameRuleVersion reports whether a form was rendered from the rule as it is now.

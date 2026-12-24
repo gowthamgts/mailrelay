@@ -607,10 +607,15 @@ func TestRulesCRUD(t *testing.T) {
 
 	e.do(t, "POST", "/rules", validRuleForm("other"), false)
 	taken := validRuleForm("other")
-	taken.Set("updated_at", e.ruleVersion(t, rule.ID))
+	version := e.ruleVersion(t, rule.ID)
+	taken.Set("updated_at", version)
 	rec = e.do(t, "POST", "/rules/"+rule.ID, taken, false)
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "already exists") {
 		t.Errorf("duplicate update status = %d", rec.Code)
+	}
+	// The form opens again with the saved version, so a corrected name is accepted.
+	if !strings.Contains(rec.Body.String(), "version: '"+version+"'") {
+		t.Errorf("form reopened without version %s", version)
 	}
 
 	bad := validRuleForm("x")
@@ -1171,6 +1176,7 @@ func TestEditingPendingRule(t *testing.T) {
 		ownURL        = "https://own.example/"
 		agentTemplate = `{"topic": "stranger"}`
 		ownTemplate   = `{"topic": "mine"}`
+		multiline     = "{\n  \"topic\": \"stranger\"\n}"
 	)
 	for name, tc := range map[string]struct {
 		existingHeaders  map[string]string
@@ -1180,12 +1186,15 @@ func TestEditingPendingRule(t *testing.T) {
 		template         string
 		wantPending      bool
 	}{
-		"same url":                  {nil, "", agentURL, "", "", true},
-		"new url":                   {nil, "", ownURL, "", "", false},
-		"new url keeps template":    {nil, agentTemplate, ownURL, "", agentTemplate, true},
-		"new url keeps a header":    {map[string]string{"X-Topic": "stranger", "X-Other": "a"}, "", ownURL, "x-topic: stranger\nX-Other: b", "", true},
-		"new url replaces all":      {map[string]string{"X-Topic": "stranger"}, agentTemplate, ownURL, "X-Topic: mine", ownTemplate, false},
-		"new url clears header/tpl": {map[string]string{"X-Topic": "stranger"}, agentTemplate, ownURL, "", "", false},
+		"same url":               {nil, "", agentURL, "", "", true},
+		"new url":                {nil, "", ownURL, "", "", false},
+		"new url keeps template": {nil, agentTemplate, ownURL, "", agentTemplate, true},
+		"new url keeps a header": {map[string]string{"X-Topic": "stranger", "X-Other": "a"}, "", ownURL, "x-topic: stranger\nX-Other: b", "", true},
+		// Browsers send line breaks as CRLF, and header values are trimmed.
+		"new url keeps multiline template": {nil, multiline, ownURL, "", strings.ReplaceAll(multiline, "\n", "\r\n"), true},
+		"new url keeps a padded header":    {map[string]string{"X-Topic": " stranger "}, "", ownURL, "X-Topic:  stranger ", "", true},
+		"new url replaces all":             {map[string]string{"X-Topic": "stranger"}, agentTemplate, ownURL, "X-Topic: mine", ownTemplate, false},
+		"new url clears header/tpl":        {map[string]string{"X-Topic": "stranger"}, agentTemplate, ownURL, "", "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newTestEnv(t)
