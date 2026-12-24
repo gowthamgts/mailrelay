@@ -315,6 +315,10 @@ type RuleRecord struct {
 	Position  int           `json:"position"`
 	CreatedAt time.Time     `json:"created_at"`
 	UpdatedAt time.Time     `json:"updated_at"`
+	// PendingApproval marks a rule whose webhook URL, headers or payload template
+	// were set by an agent and not yet approved in the web UI. Such a rule is never
+	// enabled.
+	PendingApproval bool `json:"pending_approval,omitempty"`
 }
 
 // ToRule converts a RuleRecord to a Rule for use in the matching engine.
@@ -442,6 +446,16 @@ type HTTPConfig struct {
 	ProtectMetrics bool           `json:"protect_metrics,omitempty" koanf:"protect_metrics"`
 }
 
+// MCPConfig controls the Model Context Protocol endpoint for AI agents. The
+// tokens are left out of JSON so saved settings never store them.
+type MCPConfig struct {
+	Enabled bool `json:"enabled" koanf:"enabled"`
+	// ReadToken allows looking at emails, deliveries and rules.
+	ReadToken string `json:"-" koanf:"read_token"`
+	// WriteToken additionally allows changing rules and replaying emails.
+	WriteToken string `json:"-" koanf:"write_token"`
+}
+
 // UpdatesConfig controls the check for new releases.
 type UpdatesConfig struct {
 	Enabled bool `json:"enabled" koanf:"enabled"`
@@ -456,5 +470,6 @@ type AppConfig struct {
 	Retry    RetryConfig   `json:"retry" koanf:"retry"`
 	Webhook  WebhookPolicy `json:"webhook" koanf:"webhook"`
 	WebUI    WebUIConfig   `json:"webui" koanf:"webui"`
+	MCP      MCPConfig     `json:"mcp" koanf:"mcp"`
 	Updates  UpdatesConfig `json:"updates" koanf:"updates"`
 }

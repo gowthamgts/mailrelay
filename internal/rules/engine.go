@@ -64,6 +64,18 @@ func (e *Engine) Match(email *models.ParsedEmail) []models.Rule {
 	return matched
 }
 
+// Matches reports whether an email satisfies a matcher, without touching the
+// loaded rules or the match metrics.
+func Matches(m models.MatcherConfig, email *models.ParsedEmail) bool {
+	return matchRule(m, email)
+}
+
+// Values returns what a condition compares its pattern with in an email.
+func Values(c models.MatchCondition, email *models.ParsedEmail) []string {
+	values, _, _ := conditionValues(c, email)
+	return values
+}
+
 func matchRule(m models.MatcherConfig, email *models.ParsedEmail) bool {
 	conds := m.Conditions
 	if len(conds) == 0 {

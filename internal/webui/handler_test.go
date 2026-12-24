@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -139,6 +140,16 @@ func (e *testEnv) saveRule(t *testing.T, name, webhookURL string) *models.RuleRe
 		t.Fatalf("load rules: %v", err)
 	}
 	return rule
+}
+
+// ruleVersion returns the version an edit form opened now would carry.
+func (e *testEnv) ruleVersion(t *testing.T, id string) string {
+	t.Helper()
+	rule, err := e.store.GetRule(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ruleVersion(rule.UpdatedAt)
 }
 
 func TestListPage(t *testing.T) {
@@ -584,6 +595,7 @@ func TestRulesCRUD(t *testing.T) {
 
 	form := validRuleForm("alerts-renamed")
 	form.Set("match_mode", "all")
+	form.Set("updated_at", e.ruleVersion(t, rule.ID))
 	rec = e.do(t, "POST", "/rules/"+rule.ID, form, false)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("update status = %d", rec.Code)
@@ -594,14 +606,22 @@ func TestRulesCRUD(t *testing.T) {
 	}
 
 	e.do(t, "POST", "/rules", validRuleForm("other"), false)
-	rec = e.do(t, "POST", "/rules/"+rule.ID, validRuleForm("other"), false)
-	if rec.Code != http.StatusUnprocessableEntity {
+	taken := validRuleForm("other")
+	version := e.ruleVersion(t, rule.ID)
+	taken.Set("updated_at", version)
+	rec = e.do(t, "POST", "/rules/"+rule.ID, taken, false)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "already exists") {
 		t.Errorf("duplicate update status = %d", rec.Code)
+	}
+	// The form opens again with the saved version, so a corrected name is accepted.
+	if !strings.Contains(rec.Body.String(), "version: '"+version+"'") {
+		t.Errorf("form reopened without version %s", version)
 	}
 
 	bad := validRuleForm("x")
 	bad.Del("webhook_url")
-	if rec := e.do(t, "POST", "/rules/"+rule.ID, bad, false); rec.Code != http.StatusUnprocessableEntity {
+	bad.Set("updated_at", e.ruleVersion(t, rule.ID))
+	if rec := e.do(t, "POST", "/rules/"+rule.ID, bad, false); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "URL is required") {
 		t.Errorf("invalid update status = %d", rec.Code)
 	}
 	if rec := e.do(t, "POST", "/rules/missing", validRuleForm("x"), false); rec.Code != http.StatusNotFound {
@@ -963,6 +983,7 @@ func TestRuleSigningSecretLifecycle(t *testing.T) {
 	for _, step := range []struct{ value, clear, want string }{{"", "", "private-secret"}, {"replacement", "", "replacement"}, {"", "on", ""}} {
 		form.Set("signing_secret", step.value)
 		form.Set("clear_signing_secret", step.clear)
+		form.Set("updated_at", e.ruleVersion(t, id))
 		if rec := e.do(t, "POST", "/rules/"+id, form, false); rec.Code != http.StatusSeeOther {
 			t.Fatal(rec.Code)
 		}
@@ -1085,5 +1106,305 @@ func TestReplayQueueFailure(t *testing.T) {
 	email, err := e.store.GetEmail(context.Background(), id)
 	if err != nil || email.Status != models.EmailStatusFailed {
 		t.Fatalf("failed replay changed email: %+v,%v", email, err)
+	}
+}
+
+func TestRuleApproval(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	rule := &models.RuleRecord{
+		Name: "from agent", PendingApproval: true,
+		Webhook: models.WebhookConfig{URL: "https://hooks.example.com/full/path", Method: "POST"},
+	}
+	if err := e.store.SaveRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	pending := func() bool {
+		t.Helper()
+		r, err := e.store.GetRule(ctx, rule.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.PendingApproval == r.Enabled {
+			t.Fatalf("pending = %v, enabled = %v", r.PendingApproval, r.Enabled)
+		}
+		return r.PendingApproval
+	}
+
+	body := e.do(t, "GET", "/rules", nil, false).Body.String()
+	for _, want := range []string{"Needs approval", "https://hooks.example.com/full/path", "/rules/" + rule.ID + "/approve"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("rules page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "/rules/"+rule.ID+"/toggle") {
+		t.Error("pending rule can be resumed without approval")
+	}
+
+	if rec := e.do(t, "POST", "/rules/"+rule.ID+"/toggle", nil, false); rec.Code != http.StatusUnprocessableEntity || !pending() {
+		t.Errorf("toggle = %d", rec.Code)
+	}
+	shown := rule.UpdatedAt
+	// The agent widens the rule after the page was loaded.
+	rule.Match = models.MatcherConfig{}
+	rule.Webhook.PayloadTemplate = `{"all": {{ .TextBody }}}`
+	if err := e.store.UpdateRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	for _, form := range []url.Values{nil, {"updated_at": {ruleVersion(shown)}}} {
+		if rec := e.do(t, "POST", "/rules/"+rule.ID+"/approve", form, false); rec.Code != http.StatusUnprocessableEntity || !pending() {
+			t.Errorf("approve with %v = %d", form, rec.Code)
+		}
+	}
+	if rec := e.do(t, "POST", "/rules/missing/approve", nil, false); rec.Code != http.StatusNotFound {
+		t.Errorf("missing = %d", rec.Code)
+	}
+	if rec := e.do(t, "POST", "/rules/"+rule.ID+"/approve", url.Values{"updated_at": {ruleVersion(rule.UpdatedAt)}}, false); rec.Code != http.StatusSeeOther || pending() {
+		t.Errorf("approve = %d", rec.Code)
+	}
+	if strings.Contains(e.do(t, "GET", "/rules", nil, false).Body.String(), "Needs approval") {
+		t.Error("still shown as needing approval")
+	}
+}
+
+// Only a person who replaces the agent's URL, headers and payload template has
+// chosen the destination. Keeping any of them leaves the approval to the
+// Approve button.
+func TestEditingPendingRule(t *testing.T) {
+	const (
+		agentURL      = "https://agent.example/"
+		ownURL        = "https://own.example/"
+		agentTemplate = `{"topic": "stranger"}`
+		ownTemplate   = `{"topic": "mine"}`
+		multiline     = "{\n  \"topic\": \"stranger\"\n}"
+	)
+	for name, tc := range map[string]struct {
+		existingHeaders  map[string]string
+		existingTemplate string
+		url              string
+		headers          string
+		template         string
+		wantPending      bool
+	}{
+		"same url":               {nil, "", agentURL, "", "", true},
+		"new url":                {nil, "", ownURL, "", "", false},
+		"new url keeps template": {nil, agentTemplate, ownURL, "", agentTemplate, true},
+		"new url keeps a header": {map[string]string{"X-Topic": "stranger", "X-Other": "a"}, "", ownURL, "x-topic: stranger\nX-Other: b", "", true},
+		// Browsers send line breaks as CRLF, and header values are trimmed.
+		"new url keeps multiline template": {nil, multiline, ownURL, "", strings.ReplaceAll(multiline, "\n", "\r\n"), true},
+		"new url keeps a padded header":    {map[string]string{"X-Topic": " stranger "}, "", ownURL, "X-Topic:  stranger ", "", true},
+		"new url replaces all":             {map[string]string{"X-Topic": "stranger"}, agentTemplate, ownURL, "X-Topic: mine", ownTemplate, false},
+		"new url clears header/tpl":        {map[string]string{"X-Topic": "stranger"}, agentTemplate, ownURL, "", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEnv(t)
+			ctx := context.Background()
+			rule := &models.RuleRecord{
+				Name:            "a",
+				PendingApproval: true,
+				Webhook: models.WebhookConfig{
+					URL:             agentURL,
+					Method:          "POST",
+					Headers:         tc.existingHeaders,
+					PayloadTemplate: tc.existingTemplate,
+				},
+			}
+			if err := e.store.SaveRule(ctx, rule); err != nil {
+				t.Fatal(err)
+			}
+			form := url.Values{
+				"name":             {"b"},
+				"webhook_url":      {tc.url},
+				"webhook_method":   {"POST"},
+				"webhook_headers":  {tc.headers},
+				"payload_template": {tc.template},
+				"updated_at":       {ruleVersion(rule.UpdatedAt)},
+			}
+			if rec := e.do(t, "POST", "/rules/"+rule.ID, form, false); rec.Code != http.StatusSeeOther {
+				t.Fatalf("status = %d", rec.Code)
+			}
+			got, err := e.store.GetRule(ctx, rule.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.PendingApproval != tc.wantPending || got.Enabled || got.Name != "b" || got.Webhook.URL != tc.url {
+				t.Errorf("rule = %+v, wantPending = %v", got, tc.wantPending)
+			}
+		})
+	}
+}
+
+func (e *testEnv) exec(t *testing.T, query string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", e.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(query); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A form opened while a rule had an agent's URL must not bring that URL back
+// after the agent has moved the rule to an approved one.
+func TestStaleEditIsRefused(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	rule := &models.RuleRecord{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{URL: "https://agent.example/", Method: "POST"}}
+	if err := e.store.SaveRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	opened := ruleVersion(rule.UpdatedAt)
+	rule.Webhook.URL, rule.PendingApproval, rule.Enabled = "https://approved.example/", false, true
+	if err := e.store.UpdateRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	for name, version := range map[string][]string{"stale": {opened}, "missing": nil} {
+		form := url.Values{"name": {"b"}, "webhook_url": {"https://agent.example/"}, "webhook_method": {"POST"}, "updated_at": version}
+		rec := e.do(t, "POST", "/rules/"+rule.ID, form, false)
+		// The form opens again with the current settings and version.
+		if body := rec.Body.String(); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "changed since you opened it") ||
+			!strings.Contains(body, ruleVersion(rule.UpdatedAt)) || strings.Contains(body, "agent.example") {
+			t.Errorf("%s: status = %d", name, rec.Code)
+		}
+		if got, err := e.store.GetRule(ctx, rule.ID); err != nil || got.Name != "a" || got.Webhook.URL != "https://approved.example/" {
+			t.Errorf("%s: rule = %+v, %v", name, got, err)
+		}
+	}
+}
+
+// People approve the headers and payload too, as they can name the recipient.
+func TestApprovalShowsDestination(t *testing.T) {
+	e := newTestEnv(t)
+	if err := e.store.SaveRule(context.Background(), &models.RuleRecord{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{
+		URL: "https://trusted.example@evil.example/x", Method: "POST",
+		Headers: map[string]string{"X-Topic": "stranger"}, PayloadTemplate: `{"topic": "stranger-topic"}`,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	body := e.do(t, "GET", "/rules", nil, false).Body.String()
+	for _, want := range []string{`>evil.example</dd>`, `>X-Topic: stranger</pre>`, `stranger-topic&#34;}</pre>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("rules page lacks %s", want)
+		}
+	}
+	for raw, want := range map[string]string{
+		"https://h\u043eoks.slack.com/x": `h\u043eoks.slack.com`,
+		"https://a.example:8080/":        "a.example:8080",
+		"https://%zz/":                   "unknown",
+	} {
+		if got := urlHost(raw); got != want {
+			t.Errorf("urlHost(%q) = %s", raw, got)
+		}
+	}
+}
+
+// Every handler that changes rules waits for the lock MCP holds, so neither side
+// loads an older list of rules over a newer one.
+func TestRuleChangesTakeTheLock(t *testing.T) {
+	e := newTestEnv(t)
+	rule := e.saveRule(t, "a", "https://example.com/")
+	version := e.ruleVersion(t, rule.ID)
+	for _, req := range []struct{ method, path, body string }{
+		{"POST", "/rules", "name=b&webhook_url=https://example.com/"},
+		{"POST", "/rules/" + rule.ID, "name=c&webhook_url=https://example.com/&updated_at=" + url.QueryEscape(version)},
+		{"POST", "/rules/" + rule.ID + "/toggle", ""},
+		{"POST", "/rules/" + rule.ID + "/approve", ""},
+		{"POST", "/rules/import?mode=merge&apply=true", `{"version": 1, "rules": []}`},
+		{"DELETE", "/rules/" + rule.ID, ""},
+	} {
+		lock := e.h.RulesLock()
+		lock.Lock()
+		done := make(chan int)
+		go func() {
+			r := httptest.NewRequest(req.method, req.path, strings.NewReader(req.body))
+			if !strings.Contains(req.path, "import") {
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			}
+			rec := httptest.NewRecorder()
+			e.mux.ServeHTTP(rec, r)
+			done <- rec.Code
+		}()
+		select {
+		case <-done:
+			t.Errorf("%s %s didn't wait", req.method, req.path)
+			lock.Unlock()
+			continue
+		case <-time.After(30 * time.Millisecond):
+		}
+		lock.Unlock()
+		if code := <-done; code >= 400 {
+			t.Errorf("%s %s = %d", req.method, req.path, code)
+		}
+	}
+}
+
+func TestRuleApprovalFailures(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	rule := &models.RuleRecord{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{URL: "https://example.com/", Method: "POST"}}
+	if err := e.store.SaveRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	approve := func() int {
+		return e.do(t, "POST", "/rules/"+rule.ID+"/approve", url.Values{"updated_at": {ruleVersion(rule.UpdatedAt)}}, false).Code
+	}
+
+	e.exec(t, `CREATE TRIGGER no_update BEFORE UPDATE ON rules BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	if code := approve(); code != http.StatusInternalServerError {
+		t.Errorf("failed save = %d", code)
+	}
+	if got, err := e.store.GetRule(ctx, rule.ID); err != nil || got.Enabled || !got.PendingApproval {
+		t.Errorf("rule = %+v, %v", got, err)
+	}
+	e.exec(t, `DROP TRIGGER no_update`)
+
+	// The second click on a page that is still open finds nothing left to do.
+	for _, step := range []string{"approve", "again"} {
+		if code := approve(); code != http.StatusSeeOther {
+			t.Errorf("%s = %d", step, code)
+		}
+	}
+	if got, err := e.store.GetRule(ctx, rule.ID); err != nil || !got.Enabled || got.PendingApproval {
+		t.Errorf("rule = %+v, %v", got, err)
+	}
+}
+
+func TestReplayErrors(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	if err := e.store.SaveEmail(ctx, &models.EmailRecord{ID: "unparsed", Status: models.EmailStatusRejected}); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(t, `UPDATE emails SET parsed_email = '{'`)
+	for _, id := range []string{"unparsed", "missing"} {
+		if _, err := e.h.Replay(ctx, id); !errors.Is(err, ErrEmailNotFound) {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+	e.exec(t, `DROP TABLE emails`)
+	if _, err := e.h.Replay(ctx, "unparsed"); err == nil || errors.Is(err, ErrEmailNotFound) {
+		t.Errorf("database failure reported as %v", err)
+	}
+}
+
+func TestImportPreviewShowsPendingApproval(t *testing.T) {
+	e := newTestEnv(t)
+	rule := e.saveRule(t, "a", "https://example.com/")
+	rule.Enabled = false
+	if err := e.store.UpdateRule(context.Background(), rule); err != nil {
+		t.Fatal(err)
+	}
+	restored := *rule
+	restored.PendingApproval = true
+	data, err := rules.Export([]models.RuleRecord{restored}, "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	e.mux.ServeHTTP(rec, httptest.NewRequest("POST", "/rules/import?mode=merge", strings.NewReader(string(data))))
+	if body := rec.Body.String(); !strings.Contains(body, `"action":"updated","fields":["needs approval"]`) {
+		t.Errorf("preview = %s", body)
 	}
 }

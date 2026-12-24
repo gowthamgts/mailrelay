@@ -199,6 +199,9 @@ func (d *Dispatcher) runQueued(ctx context.Context, q *deliveryQueue, job *stora
 			}
 		}
 	}
+	// Receivers may echo the request. Hide its credentials now: once the rule is
+	// changed or deleted, nothing knows what to look for.
+	result.ResponseBody = HideSecrets(result.ResponseBody, Secrets(snap.Rule.Webhook))
 	slog.Info("webhook attempt completed", "rule", job.RuleName, "attempts", result.Attempts, "status", result.Status, "next_attempt_at", next, "error", result.Error)
 	if err := q.store.FinishDelivery(context.Background(), job, result, next, d.now().UTC()); err != nil {
 		// Leave the row in progress on a storage failure; startup recovery retries it.

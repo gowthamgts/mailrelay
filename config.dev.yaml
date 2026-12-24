@@ -57,5 +57,12 @@ webui:
   retention_days: 7
   raw_email_dir: "tmp/emails"
 
+# MCP server for AI agents at /mcp; see docs/mcp.md. Set the tokens through the
+# environment (MAILRELAY_MCP__READ_TOKEN, MAILRELAY_MCP__WRITE_TOKEN) rather than
+# committing them here, and check with scripts/test-mcp.sh. Rules an agent points
+# at a new URL, or gives new headers or a new template, wait on the Rules page.
+mcp:
+  enabled: false # or MAILRELAY_MCP__ENABLED=true
+
 updates:
   enabled: true # no effect in dev builds, which have no version; try it with scripts/test-update.sh

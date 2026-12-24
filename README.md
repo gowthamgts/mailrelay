@@ -58,6 +58,18 @@ Then:
 
 Clean up with `docker compose -f docker-compose.quickstart.yaml down -v`.
 
+### Set up with an AI agent
+
+The [`mailrelay-setup`](skills/mailrelay-setup/SKILL.md) skill teaches coding agents such as Claude Code, Codex and Cursor to install mailrelay, write your rules and check that mail is delivered. Install it with the [skills CLI](https://github.com/vercel-labs/skills) (needs Node.js):
+
+```bash
+npx skills add gowthamgts/mailrelay
+```
+
+Then ask your agent something like "set up mailrelay and send my bank alerts to Discord". You can also copy the `skills/mailrelay-setup` folder into your agent's skills directory (`~/.claude/skills/` for Claude Code).
+
+Once mailrelay is running, agents can also search emails and manage rules through its [MCP server](#ai-agents-mcp).
+
 ## Deploy
 
 **Docker.** For a real server, start from [`docker-compose.example.yaml`](docker-compose.example.yaml), or:
@@ -74,7 +86,7 @@ Add `-e MAILRELAY_WEBHOOK__ALLOW_PRIVATE_NETWORKS=true` if your webhooks point a
 
 **Binary.** Download a release from the [releases page](https://github.com/gowthamgts/mailrelay/releases), or build it with `go build ./cmd/mailrelay`. Then run `./mailrelay -config config.yaml`. The database is created as `mailrelay.db` in the working directory unless you set `webui.db_path`.
 
-The [self-hosting guide](docs/self-hosting.md) walks through DNS, port 25, systemd, backups and upgrades. See also [reverse proxy and login](docs/reverse-proxy.md), [webhook recipes](docs/webhooks.md) and [troubleshooting](docs/troubleshooting.md).
+The [self-hosting guide](docs/self-hosting.md) walks through DNS, port 25, systemd, backups and upgrades. See also [reverse proxy and login](docs/reverse-proxy.md), [webhook recipes](docs/webhooks.md), [connecting AI agents](docs/mcp.md) and [troubleshooting](docs/troubleshooting.md).
 
 > [!IMPORTANT]
 > The web UI has no login unless you configure `http.auth` (OIDC). Keep port 2623 on localhost, or put it behind a reverse proxy that handles auth. Also set `smtp.allowed_recipients` so only your addresses are accepted.
@@ -114,7 +126,7 @@ Rules can be edited or imported in the web UI and take effect immediately. Each 
 
 Open **Rules → Import / export rules** to download all rules as YAML or JSON, or upload a file. Preview shows rules that will be created, updated or unchanged, including which settings change. **Merge by name** (default) updates exact, case-sensitive names and keeps other rules. **Replace all** removes rules absent from the file; an empty list clears all rules. Review deletions before applying.
 
-Files include enabled state, position, conditions and the complete webhook configuration. Positions are preserved (the engine processes lower positions first). Imports validate the entire file with the same validation as the editor, then apply in one database transaction. Duplicate names, unknown keys, invalid patterns, URLs and templates are rejected. The file limit is 2 MiB. See [`rules.example.yaml`](rules.example.yaml) for the version 1 format.
+Files include enabled state, position, conditions and the complete webhook configuration. Rules [waiting for approval](docs/mcp.md#prompt-injection) keep waiting after an import, unless you set `enabled: true` in the file. Positions are preserved (the engine processes lower positions first). Imports validate the entire file with the same validation as the editor, then apply in one database transaction. Duplicate names, unknown keys, invalid patterns, URLs and templates are rejected. The file limit is 2 MiB. See [`rules.example.yaml`](rules.example.yaml) for the version 1 format.
 
 Exports **include secrets**: URLs, headers and templates may contain credentials. The file carries a sensitivity warning; keep backups private and remove credentials before committing to Git. Preview lists changed setting names without displaying their values.
 
@@ -197,6 +209,8 @@ Settings are layered: built-in defaults, then an optional config file (YAML, JSO
 | `retry.max_retries` / `retry.timeout` | `3` / `30s` |
 | `webhook.workers` / `webhook.shutdown_timeout` | `4` / `30s` |
 | `webhook.allow_private_networks` | `false` (blocks localhost, LAN, Docker, Tailscale and metadata addresses) |
+| `mcp.enabled` | `false` (serves `/mcp` for AI agents; needs a token) |
+| `mcp.read_token` / `mcp.write_token` | empty (bearer tokens of at least 32 characters) |
 | `updates.enabled` | `true` (checks GitHub daily for a new release and shows it in the web UI) |
 
 Retry, auth mode, log level and retention can also be changed at runtime on the **Settings** page.
@@ -216,11 +230,28 @@ auth:
 
 mailrelay verifies the signatures of every ARC chain, but uses its SPF and DMARC results only when every sealer in the chain is on this list. The list is empty by default, because anyone can sign an ARC chain with their own domain. With `enforce` on and no trusted sealers, some forwarded mail may be rejected.
 
+## AI agents (MCP)
+
+mailrelay includes a [Model Context Protocol](https://modelcontextprotocol.io) server. Agents can search emails, find out why one wasn't delivered, test and edit rules, and replay emails. It's off by default, and access is by bearer token: a read token can only look, a write token can also change rules and replay.
+
+```bash
+export MAILRELAY_MCP__ENABLED=true
+export MAILRELAY_MCP__READ_TOKEN="$(openssl rand -hex 32)"
+mailrelay -config config.yaml
+```
+
+```bash
+claude mcp add --transport http mailrelay http://localhost:2623/mcp --header "Authorization: Bearer <token>"
+```
+
+Emails come from strangers and can contain text meant to trick an agent. So when an agent gives a rule a webhook URL, headers or a payload template that none of your approved rules has, the rule stays off until you approve it on the Rules page, and webhook credentials are hidden from agents. See [Connect AI agents](docs/mcp.md) for the tools, remote access and the [risks that remain](docs/mcp.md#prompt-injection).
+
 ## Operations
 
 | Endpoint | |
 | --- | --- |
 | `/healthz` | Liveness probe, returns `ok` |
+| `/mcp` | MCP server for AI agents, when `mcp.enabled` is on. Needs a bearer token; the web UI login doesn't apply to it. |
 | `/metrics` | Prometheus metrics (`mailrelay_*`). Public even with login on, unless `http.protect_metrics: true`. See [docs/prometheus.md](docs/prometheus.md) and the [Grafana dashboard](docs/grafana-dashboard.json). |
 
 `mailrelay -version` prints the build version.

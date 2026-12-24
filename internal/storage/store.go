@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -126,6 +127,7 @@ func migrate(db *sql.DB) error {
 		// Header From/To, to distinguish them from envelope addresses.
 		`ALTER TABLE emails ADD COLUMN header_from TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE emails ADD COLUMN header_to TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE rules ADD COLUMN pending_approval INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 			return err
@@ -416,10 +418,10 @@ func (s *Store) SaveRule(ctx context.Context, rule *models.RuleRecord) error {
 	webhookJSON, _ := json.Marshal(rule.Webhook)
 
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO rules (id, name, enabled, match_config, webhook_config, position, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO rules (id, name, enabled, match_config, webhook_config, position, created_at, updated_at, pending_approval)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rule.ID, rule.Name, boolToInt(rule.Enabled), string(matchJSON), string(webhookJSON),
-		rule.Position, rule.CreatedAt, rule.UpdatedAt,
+		rule.Position, rule.CreatedAt, rule.UpdatedAt, boolToInt(rule.PendingApproval),
 	)
 	return err
 }
@@ -430,17 +432,43 @@ func (s *Store) UpdateRule(ctx context.Context, rule *models.RuleRecord) error {
 	webhookJSON, _ := json.Marshal(rule.Webhook)
 
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE rules SET name = ?, enabled = ?, match_config = ?, webhook_config = ?, position = ?, updated_at = ?
+		`UPDATE rules SET name = ?, enabled = ?, match_config = ?, webhook_config = ?, position = ?, updated_at = ?, pending_approval = ?
 		 WHERE id = ?`,
 		rule.Name, boolToInt(rule.Enabled), string(matchJSON), string(webhookJSON),
-		rule.Position, rule.UpdatedAt, rule.ID,
+		rule.Position, rule.UpdatedAt, boolToInt(rule.PendingApproval), rule.ID,
 	)
 	return err
 }
 
+// ApproveRule approves a pending rule and turns it on, provided it was last
+// updated at updatedAt. It reports whether it did: false means that the rule has
+// changed since, was already approved or is gone.
+func (s *Store) ApproveRule(ctx context.Context, id string, updatedAt time.Time) (bool, error) {
+	// The store has a single connection, so nothing can write between the read
+	// and the update. Times are compared in Go, as their stored text isn't
+	// canonical.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var current time.Time
+	err = tx.QueryRowContext(ctx, `SELECT updated_at FROM rules WHERE id = ? AND pending_approval = 1`, id).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !current.Equal(updatedAt) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE rules SET pending_approval = 0, enabled = 1, updated_at = ? WHERE id = ?`, time.Now().UTC(), id); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 func (s *Store) GetRule(ctx context.Context, id string) (*models.RuleRecord, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, name, enabled, match_config, webhook_config, position, created_at, updated_at
+		`SELECT id, name, enabled, match_config, webhook_config, position, created_at, updated_at, pending_approval
 		 FROM rules WHERE id = ?`, id,
 	)
 	return scanRule(row)
@@ -449,7 +477,7 @@ func (s *Store) GetRule(ctx context.Context, id string) (*models.RuleRecord, err
 // ListRules returns all rules, most recently added first.
 func (s *Store) ListRules(ctx context.Context) ([]models.RuleRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, enabled, match_config, webhook_config, position, created_at, updated_at
+		`SELECT id, name, enabled, match_config, webhook_config, position, created_at, updated_at, pending_approval
 		 FROM rules ORDER BY position DESC, created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -469,8 +497,8 @@ func (s *Store) ListRules(ctx context.Context) ([]models.RuleRecord, error) {
 
 func (s *Store) ListEnabledRules(ctx context.Context) ([]models.RuleRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, enabled, match_config, webhook_config, position, created_at, updated_at
-		 FROM rules WHERE enabled = 1 ORDER BY position, created_at`)
+		`SELECT id, name, enabled, match_config, webhook_config, position, created_at, updated_at, pending_approval
+		 FROM rules WHERE enabled = 1 AND pending_approval = 0 ORDER BY position, created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -510,7 +538,7 @@ func scanRule(row *sql.Row) (*models.RuleRecord, error) {
 	var enabled int
 
 	err := row.Scan(&r.ID, &r.Name, &enabled, &matchJSON, &webhookJSON,
-		&r.Position, &r.CreatedAt, &r.UpdatedAt)
+		&r.Position, &r.CreatedAt, &r.UpdatedAt, &r.PendingApproval)
 	if err != nil {
 		return nil, err
 	}
@@ -532,7 +560,7 @@ func scanRuleRow(rows *sql.Rows) (*models.RuleRecord, error) {
 	var enabled int
 
 	err := rows.Scan(&r.ID, &r.Name, &enabled, &matchJSON, &webhookJSON,
-		&r.Position, &r.CreatedAt, &r.UpdatedAt)
+		&r.Position, &r.CreatedAt, &r.UpdatedAt, &r.PendingApproval)
 	if err != nil {
 		return nil, err
 	}

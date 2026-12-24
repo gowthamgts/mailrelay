@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/gowthamgts/mailrelay/internal/models"
 )
@@ -119,4 +120,124 @@ func TestRulesImportDatabaseFailures(t *testing.T) {
 	if err := s.ImportRules(ctx, []models.TransferRule{original}, false); err == nil {
 		t.Fatal("expected closed database failure")
 	}
+}
+
+func TestImportApprovesOnlyEnabledRules(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	rule := &models.RuleRecord{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{URL: "https://example.com/", Method: "POST"}}
+	if err := s.SaveRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	item := models.TransferRule{Name: "a", Position: 3, Webhook: rule.Webhook}
+	for _, enabled := range []bool{false, true} {
+		item.Enabled = enabled
+		if err := s.ImportRules(ctx, []models.TransferRule{item}, false); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.GetRule(ctx, rule.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.PendingApproval == enabled {
+			t.Errorf("enabled = %v: pending = %v", enabled, got.PendingApproval)
+		}
+	}
+}
+
+func TestRestoreKeepsPendingApproval(t *testing.T) {
+	ctx := context.Background()
+	item := models.TransferRule{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{URL: "https://example.com/", Method: "POST"}}
+	for name, replace := range map[string]bool{"merge": false, "replace": true} {
+		t.Run(name, func(t *testing.T) {
+			s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			// The rule was approved and paused since the export.
+			if err := s.SaveRule(ctx, &models.RuleRecord{Name: "a", Webhook: item.Webhook}); err != nil {
+				t.Fatal(err)
+			}
+			for _, enabled := range []bool{false, true} {
+				item.Enabled = enabled
+				if err := s.ImportRules(ctx, []models.TransferRule{item}, replace); err != nil {
+					t.Fatal(err)
+				}
+				got, err := s.ListRules(ctx)
+				if err != nil || len(got) != 1 {
+					t.Fatal(got, err)
+				}
+				if got[0].PendingApproval == enabled {
+					t.Errorf("enabled = %v: pending = %v", enabled, got[0].PendingApproval)
+				}
+			}
+		})
+	}
+}
+
+func TestApproveRule(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	rule := &models.RuleRecord{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{URL: "https://example.com/", Method: "POST"}}
+	if err := s.SaveRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	stale := rule.UpdatedAt
+	if err := s.UpdateRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	current := rule.UpdatedAt
+	for _, step := range []struct {
+		name string
+		at   time.Time
+		want bool
+	}{{"stale", stale, false}, {"current", current, true}, {"again", current, false}} {
+		if ok, err := s.ApproveRule(ctx, rule.ID, step.at); err != nil || ok != step.want {
+			t.Errorf("%s = %v, %v", step.name, ok, err)
+		}
+	}
+	if got, err := s.GetRule(ctx, rule.ID); err != nil || !got.Enabled || got.PendingApproval {
+		t.Errorf("rule = %+v, %v", got, err)
+	}
+}
+
+func TestApproveRuleFailures(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	rule := &models.RuleRecord{Name: "a", PendingApproval: true, Webhook: models.WebhookConfig{URL: "https://example.com/", Method: "POST"}}
+	if err := s.SaveRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	mustFail := func(step string) {
+		t.Helper()
+		if ok, err := s.ApproveRule(ctx, rule.ID, rule.UpdatedAt); ok || err == nil {
+			t.Errorf("%s: approved = %v, err = %v", step, ok, err)
+		}
+	}
+	if _, err := s.db.Exec(`CREATE TRIGGER no_update BEFORE UPDATE ON rules BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	mustFail("update refused")
+	if got, err := s.GetRule(ctx, rule.ID); err != nil || got.Enabled || !got.PendingApproval {
+		t.Errorf("rule = %+v, %v", got, err)
+	}
+	if _, err := s.db.Exec(`DROP TABLE rules`); err != nil {
+		t.Fatal(err)
+	}
+	mustFail("no table")
+	s.Close()
+	mustFail("closed")
 }

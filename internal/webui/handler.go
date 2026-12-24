@@ -3,17 +3,21 @@ package webui
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"log/slog"
 	"math"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,6 +93,10 @@ type Handler struct {
 	rawEmailDir string
 	updater     *updater.Updater
 	version     string
+
+	// rulesMu is held while changing rules, from reading them until the engine has
+	// loaded the result, so edits here and over MCP don't overwrite each other.
+	rulesMu sync.Mutex
 
 	cfgMu         sync.RWMutex
 	config        *models.AppConfig
@@ -238,6 +246,7 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 			for k, v := range h {
 				lines = append(lines, k+": "+v)
 			}
+			slices.Sort(lines)
 			return strings.Join(lines, "\n")
 		},
 		"formatBytes": func(b int64) string {
@@ -266,6 +275,8 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 		"durationSeconds": func(d time.Duration) int {
 			return int(d.Seconds())
 		},
+		"ruleVersion": ruleVersion,
+		"urlHost":     urlHost,
 		"derefBool": func(b *bool) bool {
 			if b == nil {
 				return false
@@ -324,10 +335,31 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 	return h, nil
 }
 
-// LoadRules loads enabled rules from the database into the engine.
-// Call this at startup after the handler is created.
+// LoadRules loads enabled rules from the database into the engine. Call this at
+// startup after the handler is created, and after changing rules, with RulesLock
+// held.
 func (h *Handler) LoadRules(ctx context.Context) error {
 	return h.reloadRules(ctx)
+}
+
+// RulesLock returns the lock to hold while changing rules, until LoadRules has
+// returned.
+func (h *Handler) RulesLock() sync.Locker { return &h.rulesMu }
+
+// lockRules locks the rules and returns the unlock function, which is safe to
+// call more than once. Handlers release the lock before writing a response, so a
+// slow client can't hold up other changes.
+func (h *Handler) lockRules() (unlock func()) {
+	h.rulesMu.Lock()
+	return sync.OnceFunc(h.rulesMu.Unlock)
+}
+
+// Config returns a copy of the current configuration, including changes made on
+// the Settings page.
+func (h *Handler) Config() models.AppConfig {
+	h.cfgMu.RLock()
+	defer h.cfgMu.RUnlock()
+	return *h.config
 }
 
 // SetSMTPServer sets the SMTP server reference for hot-reloading auth config.
@@ -400,6 +432,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rules/{id}", h.handleRuleUpdate)
 	mux.HandleFunc("DELETE /rules/{id}", h.handleRuleDelete)
 	mux.HandleFunc("POST /rules/{id}/toggle", h.handleRuleToggle)
+	mux.HandleFunc("POST /rules/{id}/approve", h.handleRuleApprove)
 	mux.HandleFunc("POST /rules/test-webhook", h.handleTestWebhook)
 }
 
@@ -495,34 +528,55 @@ func (h *Handler) handleReplay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	email, err := h.store.GetEmail(r.Context(), id)
-	if err != nil || email.ParsedEmail == nil {
-		slog.Error("failed to get email for replay", "id", id, "error", err)
-		http.Error(w, "Not Found", http.StatusNotFound)
-		return
-	}
-
-	h.reparseRawEmail(r.Context(), id, email)
-
-	matched := h.engine.Match(email.ParsedEmail)
-	if len(matched) == 0 {
-		if err := h.store.UpdateEmailStatus(r.Context(), id, models.EmailStatusDropped); err != nil {
-			slog.Error("failed to update email status", "id", id, "error", err)
+	if _, err := h.Replay(r.Context(), id); err != nil {
+		slog.Error("failed to replay email", "id", id, "error", err)
+		if errors.Is(err, ErrEmailNotFound) {
+			http.Error(w, "Not Found", http.StatusNotFound)
+			return
 		}
-		w.Header().Set("HX-Trigger", "refreshList")
-		h.handleDetail(w, r)
-		return
-	}
-
-	if err := h.dispatcher.Enqueue(r.Context(), h.store, id, email.ParsedEmail, matched); err != nil {
-		slog.Error("failed to enqueue replay", "id", id, "error", err)
 		http.Error(w, "Failed to enqueue replay", http.StatusInternalServerError)
 		return
 	}
 
-	h.Events.Notify()
 	w.Header().Set("HX-Trigger", "refreshList")
 	h.handleDetail(w, r)
+}
+
+// ErrEmailNotFound is returned by Replay when the email doesn't exist or has
+// no stored content to replay.
+var ErrEmailNotFound = errors.New("email not found")
+
+// Replay runs a stored email through the current rules again, queueing a
+// delivery for each match, and returns the names of the matching rules.
+func (h *Handler) Replay(ctx context.Context, id string) ([]string, error) {
+	email, err := h.store.GetEmail(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrEmailNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if email.ParsedEmail == nil {
+		return nil, ErrEmailNotFound
+	}
+
+	h.reparseRawEmail(ctx, id, email)
+
+	matched := h.engine.Match(email.ParsedEmail)
+	if len(matched) == 0 {
+		if err := h.store.UpdateEmailStatus(ctx, id, models.EmailStatusDropped); err != nil {
+			slog.Error("failed to update email status", "id", id, "error", err)
+		}
+	} else if err := h.dispatcher.Enqueue(ctx, h.store, id, email.ParsedEmail, matched); err != nil {
+		return nil, fmt.Errorf("enqueueing replay: %w", err)
+	}
+
+	h.Events.Notify()
+	names := make([]string, len(matched))
+	for i, rule := range matched {
+		names[i] = rule.Name
+	}
+	return names, nil
 }
 
 func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -792,7 +846,8 @@ func (h *Handler) handleSSE(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// reloadRules fetches enabled rules from the DB and updates the engine.
+// reloadRules fetches enabled rules from the DB and updates the engine. The
+// caller holds rulesMu; otherwise an older list could be loaded last.
 func (h *Handler) reloadRules(ctx context.Context) error {
 	records, err := h.store.ListEnabledRules(ctx)
 	if err != nil {
@@ -983,12 +1038,15 @@ func (h *Handler) handleRuleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	unlock := h.lockRules()
+	defer unlock()
 	pos, _ := h.store.NextRulePosition(r.Context())
 	rule.Position = pos
 	rule.Enabled = true
 
 	if err := h.store.SaveRule(r.Context(), rule); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint") {
+			unlock()
 			h.renderRulesWithError(w, r, "A rule with this name already exists.", rule, false)
 			return
 		}
@@ -1016,27 +1074,47 @@ func (h *Handler) handleRuleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	unlock := h.lockRules()
+	defer unlock()
 	existing, err := h.store.GetRule(r.Context(), id)
 	if err != nil {
 		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	}
+	// Saving a form that was opened before someone else's change would undo that
+	// change, and could bring back a URL that an agent set and nobody approved.
+	if !sameRuleVersion(r, existing) {
+		unlock()
+		h.renderRulesWithError(w, r, "This rule changed since you opened it, so your edits weren't saved. Check its current settings and make them again.", existing, true)
 		return
 	}
 
 	rule, errMsg := parseRuleForm(r)
 	if errMsg != "" {
 		// parseRuleForm returns no rule on error; reopen the edit modal with the stored one.
+		unlock()
 		h.renderRulesWithError(w, r, errMsg, existing, true)
 		return
 	}
 
+	opened := existing.UpdatedAt // UpdateRule changes it, even when it fails
 	existing.Name = rule.Name
 	existing.Match = rule.Match
 	rule.Webhook.SigningSecret = ruleSigningSecret(r, existing.Webhook.SigningSecret)
+	// Someone who replaces the agent's URL, headers and payload template has
+	// chosen the destination, so there is nothing left to approve; the rule
+	// stays paused. Keeping any of them leaves the approval pending.
+	if existing.PendingApproval && !keepsAgentDestination(existing.Webhook, rule.Webhook) {
+		existing.PendingApproval = false
+	}
 	existing.Webhook = rule.Webhook
 
 	if err := h.store.UpdateRule(r.Context(), existing); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint") {
+			unlock()
 			rule.ID = id
+			// Keep the version the form was opened with; see sameRuleVersion.
+			rule.UpdatedAt = opened
 			h.renderRulesWithError(w, r, "A rule with this name already exists.", rule, true)
 			return
 		}
@@ -1054,6 +1132,8 @@ func (h *Handler) handleRuleUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleRuleDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	unlock := h.lockRules()
+	defer unlock()
 	if err := h.store.DeleteRule(r.Context(), id); err != nil {
 		slog.Error("failed to delete rule", "error", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
@@ -1070,9 +1150,17 @@ func (h *Handler) handleRuleDelete(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleRuleToggle(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	unlock := h.lockRules()
+	defer unlock()
 	rule, err := h.store.GetRule(r.Context(), id)
 	if err != nil {
 		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	}
+
+	if rule.PendingApproval {
+		unlock()
+		h.renderRulesWithError(w, r, "Approve this rule's webhook before turning it on.", nil, false)
 		return
 	}
 
@@ -1088,6 +1176,91 @@ func (h *Handler) handleRuleToggle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Redirect(w, r, "/rules", http.StatusSeeOther)
+}
+
+// handleRuleApprove accepts the webhook an agent gave a rule and turns the rule
+// on.
+func (h *Handler) handleRuleApprove(w http.ResponseWriter, r *http.Request) {
+	version := r.FormValue("updated_at") // reads the body before taking the lock
+	unlock := h.lockRules()
+	defer unlock()
+	rule, err := h.store.GetRule(r.Context(), r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	}
+	if !rule.PendingApproval {
+		http.Redirect(w, r, "/rules", http.StatusSeeOther)
+		return
+	}
+	// The agent may have changed the rule since the page was loaded.
+	approved := false
+	if version == ruleVersion(rule.UpdatedAt) {
+		approved, err = h.store.ApproveRule(r.Context(), rule.ID, rule.UpdatedAt)
+		if err != nil {
+			slog.Error("failed to approve rule", "error", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+	}
+	if !approved {
+		unlock()
+		h.renderRulesWithError(w, r, "This rule changed since you opened the page. Check it again before approving.", nil, false)
+		return
+	}
+	slog.Info("rule approved in the web UI", "rule", rule.Name, "id", rule.ID)
+
+	if err := h.reloadRules(r.Context()); err != nil {
+		slog.Error("failed to reload rules", "error", err)
+	}
+
+	http.Redirect(w, r, "/rules", http.StatusSeeOther)
+}
+
+// keepsAgentDestination reports whether updated still carries the URL, payload
+// template or any header value from an unapproved webhook set by an agent.
+func keepsAgentDestination(existing, updated models.WebhookConfig) bool {
+	if updated.URL == existing.URL {
+		return true
+	}
+	if tmpl := formText(existing.PayloadTemplate); tmpl != "" && formText(updated.PayloadTemplate) == tmpl {
+		return true
+	}
+	for k, v := range existing.Headers {
+		for uk, uv := range updated.Headers {
+			if strings.EqualFold(uk, k) && formText(uv) == formText(v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// formText removes the differences that submitting a form makes to unchanged
+// text: browsers send line breaks as CRLF, and parseRuleForm trims header values.
+func formText(s string) string {
+	return strings.TrimSpace(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s))
+}
+
+// sameRuleVersion reports whether a form was rendered from the rule as it is now.
+func sameRuleVersion(r *http.Request, rule *models.RuleRecord) bool {
+	return r.FormValue("updated_at") == ruleVersion(rule.UpdatedAt)
+}
+
+// ruleVersion identifies a saved state of a rule in forms.
+func ruleVersion(updatedAt time.Time) string {
+	return updatedAt.UTC().Format(time.RFC3339Nano)
+}
+
+// urlHost returns the host a webhook URL points at, for people to check. It
+// leaves out any user info, which can pose as the host, and spells out
+// characters that can pass for others.
+func urlHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "unknown"
+	}
+	return strings.Trim(strconv.QuoteToASCII(u.Host), `"`)
 }
 
 func (h *Handler) handleTestWebhook(w http.ResponseWriter, r *http.Request) {

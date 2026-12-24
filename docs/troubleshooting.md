@@ -99,6 +99,16 @@ Once you click Save on the **Settings** page, those values (log level, auth chec
 
 In Docker, `http.addr`, `webui.db_path` and `webui.raw_email_dir` are set by the image's env vars, which beat the config file. Set the matching `MAILRELAY_` variable instead.
 
+## An agent can't connect over MCP
+
+- **401:** the token is missing or wrong. Check for the `Bearer ` prefix, and that mailrelay was restarted after the token changed. The log shows `mcp request refused`.
+- **404 on GET, or 403 about CSRF on POST:** MCP isn't enabled, or the URL isn't exactly `/mcp`.
+- **A login page or redirect:** your reverse proxy's login is in the way. See [Reverse proxy and login](reverse-proxy.md).
+- **A rule made by an agent doesn't fire:** its webhook URL, headers or payload template are new, so it says **Needs approval** on the Rules page. Check them there and approve it.
+- **No tools for changing rules:** the client is using the read token.
+
+`MAILRELAY_MCP_TOKEN=... scripts/test-mcp.sh <url>` checks the endpoint without an agent. See [Connect AI agents](mcp.md).
+
 ## An update failed or isn't offered
 
 - **No banner:** the check runs at startup and then daily, and is retried hourly if it fails (look for `update check failed` in the logs). It needs HTTPS access to `api.github.com`; downloads also use `github.com` and `*.githubusercontent.com`. Builds you compile yourself never check.
