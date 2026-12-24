@@ -155,6 +155,9 @@ type Trial struct {
 // StartTrial returns the trial that the running version is on, or nil. Problems
 // that can't affect a trial are only logged, so they never keep mailrelay down.
 func StartTrial(version, execPath string) (*Trial, error) {
+	if execPath == "" {
+		return nil, nil
+	}
 	rec, err := readRecord(execPath)
 	if err != nil {
 		slog.Warn("couldn't read the last update's result", "error", err)
@@ -231,7 +234,7 @@ func (t *Trial) Rollback(cause error) error {
 	t.rec.State = trialFailed
 	t.rec.Error = fmt.Sprintf("%s couldn't start, so mailrelay went back to %s (%v)", t.rec.To, t.rec.From, cause)
 	if err := t.rec.write(t.execPath); err != nil {
-		// startTrial copes with a pending record in the old version.
+		// StartTrial copes with a pending record in the old version.
 		slog.Warn("couldn't record the rollback", "error", err)
 	}
 	return nil

@@ -88,6 +88,7 @@ type Handler struct {
 	templates   *template.Template
 	rawEmailDir string
 	updater     *updater.Updater
+	version     string
 
 	cfgMu         sync.RWMutex
 	config        *models.AppConfig
@@ -109,6 +110,9 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 				return updater.Status{}
 			}
 			return h.updater.Status()
+		},
+		"appVersion": func() string {
+			return formatVersion(h.version)
 		},
 		"timeAgo": func(t time.Time) string {
 			d := time.Since(t)
@@ -344,6 +348,22 @@ func (h *Handler) SetRetentionDays(days *atomic.Int32) {
 // SetUpdater enables the update banner and API. Without it neither is active.
 func (h *Handler) SetUpdater(u *updater.Updater) {
 	h.updater = u
+}
+
+// SetVersion sets the running mailrelay version shown in the footer.
+func (h *Handler) SetVersion(version string) {
+	h.version = version
+}
+
+func formatVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if v[0] >= '0' && v[0] <= '9' {
+		return "v" + v
+	}
+	return v
 }
 
 // cacheControl wraps an http.Handler and sets Cache-Control headers for static assets.

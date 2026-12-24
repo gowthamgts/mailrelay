@@ -407,3 +407,50 @@ func TestExecutable(t *testing.T) {
 		t.Errorf("Executable = %q, %v", path, err)
 	}
 }
+
+func TestCopyFile_AtomicAndPreservesExisting(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	dst := filepath.Join(dir, "dst")
+	if err := os.WriteFile(src, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := copyFile(src, dst, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, dst); got != "new" {
+		t.Errorf("dst = %q, want %q", got, "new")
+	}
+	if info, err := os.Stat(dst); err != nil || info.Mode().Perm() != 0o750 {
+		t.Errorf("dst mode = %v, %v; want 0750", info.Mode(), err)
+	}
+
+	if err := copyFile(filepath.Join(dir, "missing"), dst, 0o750); err == nil {
+		t.Fatal("expected error for missing src")
+	}
+	if got := readFile(t, dst); got != "new" {
+		t.Errorf("dst changed after failed copy: %q", got)
+	}
+
+	stuck := filepath.Join(dir, "stuck")
+	if err := os.MkdirAll(filepath.Join(stuck, "child"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFile(src, stuck, 0o750); err == nil {
+		t.Fatal("expected error when dst is a non-empty directory")
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".mailrelay-update-") {
+			t.Errorf("leftover temp file: %s", entry.Name())
+		}
+	}
+}

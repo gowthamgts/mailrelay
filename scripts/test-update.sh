@@ -20,15 +20,22 @@ WORK="$(mktemp -d)"
 SERVER_PID=""
 APP_PID=""
 cleanup() {
-  [[ -n "$APP_PID" ]] && kill "$APP_PID" 2>/dev/null && wait "$APP_PID" 2>/dev/null
-  [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null
-  chmod -R u+w "$WORK"
+  set +e
+  if [[ -n "$APP_PID" ]]; then
+    kill "$APP_PID" 2>/dev/null
+    wait "$APP_PID" 2>/dev/null
+  fi
+  if [[ -n "$SERVER_PID" ]]; then
+    kill "$SERVER_PID" 2>/dev/null
+    wait "$SERVER_PID" 2>/dev/null
+  fi
+  chmod -R u+w "$WORK" 2>/dev/null
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-mkdir -p "$WORK/app" "$WORK/data" "$WORK/release" "$WORK/new"
+mkdir -p "$WORK/app" "$WORK/data/emails" "$WORK/release" "$WORK/new"
 
 build() { # version, output, extra flags
   CGO_ENABLED=0 go build "${@:3}" -ldflags "-s -w -X main.version=$1 -X main.releaseURL=${BASE}/latest.json" -o "$2" ./cmd/mailrelay

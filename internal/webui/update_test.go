@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -77,6 +78,83 @@ func TestUpdate_Banner(t *testing.T) {
 	}
 	if rec := env.do(t, http.MethodPost, "/api/update", nil, false); rec.Code != http.StatusConflict {
 		t.Errorf("manual update = %d, want 409", rec.Code)
+	}
+
+	noURL := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]string{"tag_name": "v1.1.0"})
+	}))
+	defer noURL.Close()
+	env = newTestEnv(t)
+	u := updater.New("1.0.0", noURL.URL, filepath.Join(t.TempDir(), "mailrelay"))
+	env.h.SetUpdater(u)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go u.Run(ctx)
+	for deadline := time.Now().Add(5 * time.Second); u.Status().Latest == ""; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no update check")
+		}
+	}
+	if body := env.do(t, http.MethodGet, "/", nil, false).Body.String(); strings.Contains(body, "Release notes") {
+		t.Error("banner rendered Release notes link without a URL")
+	}
+}
+
+func TestUpdate_FailedBannerWithoutAvailable(t *testing.T) {
+	env := newTestEnv(t)
+	execPath := filepath.Join(t.TempDir(), "mailrelay")
+	const record = `{"from":"1.0.0","to":"2.0.0","state":"failed","error":"2.0.0 couldn't start, so mailrelay went back to 1.0.0 (boom)"}`
+	if err := os.WriteFile(execPath+".update.json", []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env.h.SetUpdater(updater.New("1.0.0", "http://127.0.0.1:0", execPath))
+
+	body := env.do(t, http.MethodGet, "/", nil, false).Body.String()
+	for _, want := range []string{"update-banner", "Update failed:", "2.0.0 couldn&#39;t start"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page doesn't contain %q", want)
+		}
+	}
+	for _, unwanted := range []string{"is available", "Update now"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("page unexpectedly contains %q", unwanted)
+		}
+	}
+}
+
+func TestFooterVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version string
+		want    string
+	}{
+		{"semver", "1.3.1", "mailrelay v1.3.1 - Made by"},
+		{"prefixed semver", "v1.3.1", "mailrelay v1.3.1 - Made by"},
+		{"dev", "dev", "mailrelay dev - Made by"},
+		{"empty", "", "mailrelay - Made by"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			env.h.SetVersion(tc.version)
+			pages := []string{"/"}
+			if tc.name == "semver" {
+				pages = []string{"/", "/rules", "/settings"}
+			}
+			for _, page := range pages {
+				body := env.do(t, http.MethodGet, page, nil, false).Body.String()
+				if !strings.Contains(body, tc.want) {
+					t.Errorf("%s doesn't contain %q", page, tc.want)
+				}
+				for _, wantLink := range []string{
+					`Made by <a href="https://gowtham.dev/?ref=mailrelay"`,
+					` - <a href="https://github.com/gowthamgts/mailrelay"`,
+				} {
+					if !strings.Contains(body, wantLink) {
+						t.Errorf("%s doesn't contain %q", page, wantLink)
+					}
+				}
+			}
+		})
 	}
 }
 

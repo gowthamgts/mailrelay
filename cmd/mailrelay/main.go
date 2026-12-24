@@ -251,6 +251,7 @@ func serve(ctx context.Context, configPath, execPath string, stdout io.Writer, t
 	if uiHandler != nil {
 		uiHandler.SetSMTPServer(srv)
 		uiHandler.SetLogLevel(logLevel)
+		uiHandler.SetVersion(version)
 	}
 
 	httpMux := http.NewServeMux()
@@ -389,8 +390,16 @@ func serve(ctx context.Context, configPath, execPath string, stdout io.Writer, t
 		uiHandler.SetRetentionDays(&retentionDays)
 	}
 
+	cleanupCtx, stopCleanup := context.WithCancel(ctx)
+	defer stopCleanup()
+	cleanupDone := make(chan struct{})
 	if cfg.WebUI.Enabled && store != nil && cfg.WebUI.RetentionDays > 0 {
-		go runCleanup(ctx, store, &retentionDays, cfg.WebUI.RawEmailDir)
+		go func() {
+			defer close(cleanupDone)
+			runCleanup(cleanupCtx, store, &retentionDays, cfg.WebUI.RawEmailDir)
+		}()
+	} else {
+		close(cleanupDone)
 	}
 
 	restarting := false
@@ -408,6 +417,7 @@ func serve(ctx context.Context, configPath, execPath string, stdout io.Writer, t
 	defer cancel()
 
 	slog.Info("shutting down...")
+	stopCleanup()
 	dispatcher.StopQueue()
 	queueCtx, queueCancel := context.WithTimeout(context.Background(), cfg.Webhook.ShutdownTimeout)
 	defer queueCancel()
@@ -422,6 +432,7 @@ func serve(ctx context.Context, configPath, execPath string, stdout io.Writer, t
 	if err := <-queueDone; err != nil {
 		slog.Warn("delivery queue shutdown", "error", err)
 	}
+	<-cleanupDone
 	slog.Info("mailrelay stopped")
 	// A stop signal that arrives while shutting down wins over the restart.
 	if restarting && ctx.Err() == nil {

@@ -308,3 +308,20 @@ func TestStartTrial_ReadOnlyDirectory(t *testing.T) {
 		t.Errorf("StartTrial for the old version = %+v, %v", trial, err)
 	}
 }
+
+func TestStartTrial_EmptyExecPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const record = `{"from":"1.0.0","to":"2.0.0","state":"pending"}`
+	if err := os.WriteFile(recordPath(""), []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if trial, err := StartTrial("2.0.0", ""); err != nil || trial != nil {
+		t.Fatalf("StartTrial with empty execPath = %+v, %v; want nil, nil", trial, err)
+	}
+	if got := readFile(t, recordPath("")); got != record {
+		t.Errorf("record in cwd was modified: %q", got)
+	}
+	if u := New("1.0.0", "", ""); u.Status().State != StateIdle {
+		t.Errorf("New with empty execPath read cwd record: %+v", u.Status())
+	}
+}

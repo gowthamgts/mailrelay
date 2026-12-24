@@ -39,19 +39,21 @@
 </nav>
 {{end}}
 
-{{/* ── Update banner: takes an updater.Status, empty unless there's an update ── */}}
+{{/* ── Update banner: takes an updater.Status, empty unless there's an update or a failed update ── */}}
 {{define "update_banner"}}
-{{if .Available}}
+{{if or .Available (eq .State "failed")}}
 <div id="update-banner" data-version="{{.Version}}" data-state="{{.State}}" class="border-b border-amber-200 dark:border-amber-500/20 bg-amber-50 dark:bg-amber-500/10">
   <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-2.5 flex flex-col sm:flex-row sm:items-center gap-x-6 gap-y-2.5">
     <div class="min-w-0 flex-1 text-sm text-amber-900 dark:text-amber-200">
+      {{if .Available}}
       <p>
         <span class="font-semibold">mailrelay {{.Latest}} is available.</span>
         You're running {{.Version}}.
-        <a href="{{.ReleaseURL}}" target="_blank" rel="noopener noreferrer" class="whitespace-nowrap underline underline-offset-2 hover:no-underline">Release notes</a>
+        {{if .ReleaseURL}}<a href="{{.ReleaseURL}}" target="_blank" rel="noopener noreferrer" class="whitespace-nowrap underline underline-offset-2 hover:no-underline">Release notes</a>{{end}}
       </p>
       {{if not .CanUpdate}}<p class="mt-0.5 text-amber-800 dark:text-amber-200/80 break-words">{{.Reason}}</p>{{end}}
-      <p id="update-message" role="status" class="mt-0.5 text-amber-800 dark:text-amber-200/80 break-words empty:hidden">{{if eq .State "failed"}}Update failed: {{.Error}}{{end}}</p>
+      {{end}}
+      <p id="update-message" role="status" class="{{if .Available}}mt-0.5 {{end}}text-amber-800 dark:text-amber-200/80 break-words empty:hidden">{{if eq .State "failed"}}Update failed: {{.Error}}{{end}}</p>
     </div>
     {{if .CanUpdate}}
     <button id="update-button" type="button" onclick="startUpdate()" class="btn-primary shrink-0 self-start sm:self-auto inline-flex items-center justify-center rounded-lg px-4 h-8 text-xs shadow-sm btn-press disabled:opacity-60 disabled:cursor-not-allowed">Update now</button>
@@ -99,6 +101,7 @@
           if (s.version !== banner.dataset.version) {
             location.reload();
           } else if (s.state === 'updating') {
+            quietSince = 0;
             setBusy('Downloading and verifying the new version…');
             setTimeout(poll, 1000);
           } else if (s.state === 'restarting') {
@@ -122,8 +125,12 @@
 
     // Pick up an update that was started in another tab.
     var state = banner.dataset.state;
-    if (state === 'updating' || state === 'restarting') poll();
-    else if (state === 'failed') button.textContent = 'Try again';
+    if (state === 'updating' || state === 'restarting') {
+      setBusy(state === 'restarting' ? 'Restarting…' : 'Downloading and verifying the new version…');
+      poll();
+    } else if (state === 'failed') {
+      button.textContent = 'Try again';
+    }
   })();
 </script>
 {{end}}
@@ -178,7 +185,7 @@
 <footer class="mt-auto border-t border-black/[0.05] dark:border-white/[0.05]">
   <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-4">
     <p class="text-center text-xs text-muted-foreground dark:text-zinc-600">
-      Made by <a href=https://gowtham.dev class="hover:text-foreground dark:hover:text-zinc-400 transition-colors">Gowtham</a> &middot; <a href="https://github.com/gowthamgts/mailrelay" class="hover:text-foreground dark:hover:text-zinc-400 transition-colors">Source</a>
+      mailrelay{{with appVersion}} {{.}}{{end}} - Made by <a href="https://gowtham.dev/?ref=mailrelay" class="hover:text-foreground dark:hover:text-zinc-400 transition-colors">Gowtham</a> - <a href="https://github.com/gowthamgts/mailrelay" class="hover:text-foreground dark:hover:text-zinc-400 transition-colors">Source</a>
     </p>
   </div>
 </footer>

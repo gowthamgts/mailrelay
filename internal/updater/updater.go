@@ -137,11 +137,13 @@ func New(version, releaseURL, execPath string) *Updater {
 		status:      Status{Version: version, State: StateIdle},
 	}
 	// Report an update that failed or was rolled back before this start.
-	if rec, err := readRecord(execPath); err != nil {
-		slog.Warn("couldn't read the last update's result", "error", err)
-	} else if rec != nil && rec.State == trialFailed {
-		u.failedVersion, u.failure = rec.To, rec.Error
-		u.status.State, u.status.Error = StateFailed, rec.Error
+	if execPath != "" {
+		if rec, err := readRecord(execPath); err != nil {
+			slog.Warn("couldn't read the last update's result", "error", err)
+		} else if rec != nil && rec.State == trialFailed {
+			u.failedVersion, u.failure = rec.To, rec.Error
+			u.status.State, u.status.Error = StateFailed, rec.Error
+		}
 	}
 	return u
 }
@@ -247,7 +249,7 @@ func (u *Updater) check(ctx context.Context) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	// A request may have arrived during the check; it installs the release the user saw.
-	if u.status.State == StateUpdating {
+	if u.status.State == StateUpdating || u.status.State == StateRestarting {
 		return nil
 	}
 	if available && u.status.Latest != latest {
@@ -401,6 +403,7 @@ func extractBinary(archive []byte, dst io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer gz.Close()
 	tr := tar.NewReader(gz)
 	for {
 		hdr, err := tr.Next()
@@ -441,19 +444,27 @@ func copyFile(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	defer in.Close()
-	// Replace rather than truncate: dst may still be running from an earlier update.
-	if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	// Write to a sibling temp file and rename atomically: dst may still be
+	// running from an earlier update, and any existing dst stays intact on error.
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".mailrelay-update-*")
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, in)
-	if closeErr := out.Close(); err == nil {
+	defer os.Remove(tmp.Name()) // no-op once renamed
+	_, err = io.Copy(tmp, in)
+	if err == nil {
+		err = tmp.Chmod(mode)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), dst)
 }
 
 // inContainer reports whether mailrelay runs in Docker, Podman or Kubernetes,
