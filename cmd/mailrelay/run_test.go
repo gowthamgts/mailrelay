@@ -640,3 +640,25 @@ func TestApplySettings_KeepsARCTrustedSealers(t *testing.T) {
 		t.Errorf("ARCTrustedSealers = %q, want the config file's", got)
 	}
 }
+
+// TestCSRFMiddleware_LimitsBody checks the limit that applies before login.
+func TestCSRFMiddleware_LimitsBody(t *testing.T) {
+	h := csrfMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		}
+	}))
+	for _, tt := range []struct{ size, want int }{
+		{maxRequestBytes, http.StatusOK},
+		{maxRequestBytes + 1, http.StatusRequestEntityTooLarge},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/rules", bytes.NewReader(make([]byte, tt.size)))
+		req.AddCookie(&http.Cookie{Name: httpcsrf.CookieName, Value: "token"})
+		req.Header.Set("X-CSRF-Token", "token")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != tt.want {
+			t.Errorf("%d bytes: status %d, want %d", tt.size, rec.Code, tt.want)
+		}
+	}
+}
