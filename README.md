@@ -178,7 +178,9 @@ Or write a [Go template](https://pkg.go.dev/text/template). Every variable is al
 | --- | --- |
 | `.From` `.To` `.CC` `.Subject` `.TextBody` `.HTMLBody` `.Headers` `.Attachments` `.AuthResult` `.EnvelopeFrom` `.EnvelopeTo` | `first`, `last`, `join ", "`, `default <fallback>`. Chain them: `{{ .CC \| default .To \| first }}` |
 
-Missing fields render as `null`, so the output is always valid JSON. The editor in the UI autocompletes variables and flags mistakes as you type.
+Missing fields render as `null`, so the output is always valid JSON. The editor in the UI autocompletes variables and flags mistakes as you type. **Show preview** renders the payload with a sample email, without sending anything.
+
+**Test** only checks that the URL can be reached: it sends an empty `{}` body, without your payload or headers, so an endpoint that validates its input may answer with an error such as HTTP 400.
 
 <p align="center">
   <picture>
