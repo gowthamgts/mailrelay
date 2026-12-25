@@ -108,7 +108,7 @@ Each queued delivery keeps its payload, webhook configuration and effective retr
 
 Rules can be edited or imported in the web UI and take effect immediately. Each rule has **conditions** and a **webhook**.
 
-- **Fields**: From, To, CC, Subject, Body, any header, the SMTP envelope (`MAIL FROM` / `RCPT TO`), and the domain of each address.
+- **Fields**: From, To, CC, Subject, Body, any header, the SMTP envelope (`MAIL FROM` / `RCPT TO`), and the domain of each address. `MAIL FROM` can be forged even when DMARC passes, so match on From to identify a sender.
 - **Operators**: each condition compares its field with one of:
   - `matches` (default) / `not matches`: the value matches a pattern. Patterns are globs by default (`alerts@*`, `*.example.com`); wrap a pattern in slashes for a regex (`/^\[URGENT\]/`, or `/(?i)invoice/` to ignore case).
   - `equals` / `not equals`: the whole value is exactly the text, ignoring case and surrounding spaces. No globs or regex.
@@ -163,7 +163,7 @@ With no template, the webhook receives the whole parsed email:
   "text_body": "…",
   "html_body": "…",
   "attachments": [{ "filename": "a.pdf", "content_type": "application/pdf", "content": "base64…" }],
-  "auth_result": { "spf": "pass", "dkim": "pass", "dmarc": "pass", "arc": "none", "tls": true },
+  "auth_result": { "spf": "pass", "dkim": "pass", "dmarc": "pass", "arc": "none", "tls": true, "details": { "spf": "192.0.2.1 is allowed to send mail for example.com." } },
   "envelope_from": "bounce@example.com",
   "envelope_to": ["you@example.com"]
 }
@@ -207,7 +207,7 @@ Settings are layered: built-in defaults, then an optional config file (YAML, JSO
 | `http.addr` | `127.0.0.1:2623` (`0.0.0.0:2623` in Docker) |
 | `webui.enabled` | `true` (rules are stored in its database, so turning it off drops all mail) |
 | `webui.retention_days` | `7` |
-| `auth.spf` / `dkim` / `dmarc` | `log` (`off`, `log` or `enforce`; `enforce` rejects with SMTP 550) |
+| `auth.spf` / `dkim` / `dmarc` | `log` (`off`, `log` or `enforce`; `enforce` rejects failures with SMTP 550, but SPF and DKIM failures are accepted when DMARC passes) |
 | `auth.arc_trusted_sealers` | empty (forwarders whose ARC-preserved SPF and DMARC results are used; config file only) |
 | `retry.max_retries` / `retry.timeout` | `3` / `30s` |
 | `webhook.workers` / `webhook.shutdown_timeout` | `4` / `30s` |
@@ -224,14 +224,16 @@ Retry, auth mode, log level and retention can also be changed at runtime on the 
 
 **Forwarded mail.** When a provider such as Gmail or Fastmail forwards to mailrelay, the envelope addresses differ from the headers. The UI shows the original header From/To and lists the envelope separately, and rules can match either one.
 
-Forwarding can break SPF and DMARC. Forwarders that add ARC headers sign the results they saw on arrival, and mailrelay can use those instead. List the forwarders you trust, by the `d=` domain in their `ARC-Seal` header:
+Forwarding breaks SPF, because the forwarder's server isn't one the sender listed. The sender's DKIM signature usually survives, and DMARC passes on either one. So even with `enforce` on, an email that fails SPF or DKIM is accepted if it passes DMARC. Keep all three checks on `log` or `enforce` for this to work.
+
+Some forwarders also change the message, which breaks DKIM and DMARC. Those that add ARC headers sign the results they saw on arrival, and mailrelay can use those instead. List the forwarders you trust, by the `d=` domain in their `ARC-Seal` header:
 
 ```yaml
 auth:
-  arc_trusted_sealers: ["google.com"]
+  arc_trusted_sealers: ["google.com", "messagingengine.com"] # Gmail, Fastmail
 ```
 
-mailrelay verifies the signatures of every ARC chain, but uses its SPF and DMARC results only when every sealer in the chain is on this list. The list is empty by default, because anyone can sign an ARC chain with their own domain. With `enforce` on and no trusted sealers, some forwarded mail may be rejected.
+mailrelay verifies the signatures of every ARC chain, but uses its SPF and DMARC results only when every sealer in the chain is on this list. The list is empty by default, because anyone can sign an ARC chain with their own domain. With `enforce` on and no trusted sealers, forwarded mail that fails DMARC, or whose sender has no DMARC record, may be rejected.
 
 ## AI agents (MCP)
 

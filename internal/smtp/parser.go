@@ -96,8 +96,8 @@ var looseAddrRe = regexp.MustCompile(`[^\s<>()\[\]",;:@]+@[^\s<>()\[\]",;:@]+`)
 // parseAddressList returns the addresses in an address header. Real-world
 // senders often emit headers that violate RFC 5322 (unquoted special
 // characters in display names, unknown charsets, trailing junk), so when strict
-// parsing fails we fall back to extracting anything that looks like an address,
-// preferring the angle-bracketed ones.
+// parsing fails we fall back to extracting anything that looks like an address
+// from each comma-separated part, preferring the angle-bracketed ones.
 func parseAddressList(v string) []string {
 	if strings.TrimSpace(v) == "" {
 		return nil
@@ -111,17 +111,20 @@ func parseAddressList(v string) []string {
 		return out
 	}
 
-	for _, seg := range strings.Split(v, ">") {
-		if i := strings.LastIndex(seg, "<"); i >= 0 {
-			if m := looseAddrRe.FindString(seg[i+1:]); m != "" {
-				out = append(out, m)
+	for part := range strings.SplitSeq(v, ",") {
+		before := len(out)
+		for seg := range strings.SplitSeq(part, ">") {
+			if i := strings.LastIndex(seg, "<"); i >= 0 {
+				if m := looseAddrRe.FindString(seg[i+1:]); m != "" {
+					out = append(out, m)
+				}
 			}
 		}
+		if len(out) == before {
+			out = append(out, looseAddrRe.FindAllString(part, -1)...)
+		}
 	}
-	if len(out) > 0 {
-		return out
-	}
-	return looseAddrRe.FindAllString(v, -1)
+	return out
 }
 
 func parseMultipart(r io.Reader, boundary string, email *models.ParsedEmail) error {

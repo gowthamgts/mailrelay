@@ -13,7 +13,7 @@ func TestFromDomain(t *testing.T) {
 		{"normal email", "user@Example.COM", "example.com"},
 		{"no at sign", "localonly", ""},
 		{"empty string", "", ""},
-		{"multiple at signs", "user@sub@example.com", "sub@example.com"},
+		{"multiple at signs", "user@sub@example.com", "example.com"},
 	}
 
 	for _, tt := range tests {

@@ -638,7 +638,7 @@ func TestUI_EmailTransport(t *testing.T) {
 				if _, err := panel.Evaluate("el => Promise.all(el.getAnimations().map(a => a.finished))", nil); err != nil {
 					t.Fatal(err)
 				}
-				badge := panel.Locator("div").Filter(playwright.LocatorFilterOptions{Has: page.Locator("span:text-is('Transport')")}).Last()
+				badge := panel.Locator("div").Filter(playwright.LocatorFilterOptions{Has: page.Locator("dt:text-is('Transport')")}).Last()
 				expected := "Plaintext"
 				if encrypted {
 					expected = "TLS"

@@ -346,7 +346,7 @@ type authSettings struct {
 }
 
 type settingsOutput struct {
-	Auth                 authSettings `json:"auth" jsonschema:"off: not checked. log: checked and recorded only. enforce: emails that fail are rejected."`
+	Auth                 authSettings `json:"auth" jsonschema:"off: not checked. log: checked and recorded only. enforce: emails that fail are rejected, except that SPF and DKIM failures are accepted when DMARC passes."`
 	Timeout              float64      `json:"timeout" jsonschema:"seconds per webhook request; 0 means no limit"`
 	MaxRetries           int          `json:"max_retries"`
 	InitialWait          float64      `json:"initial_wait" jsonschema:"seconds before the first retry"`

@@ -12,7 +12,7 @@ mailrelay exposes Prometheus metrics at `/metrics` on the HTTP server (default `
 | `mailrelay_smtp_recipients_rejected_total`         | counter   | —       | Recipients rejected by `allowed_recipients` filter |
 | `mailrelay_smtp_email_size_bytes`                  | histogram | —       | Size of received emails in bytes                   |
 | `mailrelay_smtp_email_processing_duration_seconds` | histogram | —       | Time spent processing emails (auth + parsing)      |
-| `mailrelay_smtp_email_errors_total`                | counter   | `stage` | Email processing errors by stage                   |
+| `mailrelay_smtp_email_errors_total`                | counter   | `stage` | Email processing errors by stage (`auth_dns`: asked to retry because DNS failed; `header_size`: headers over 512 KB or 2,000 fields) |
 
 ## Authentication
 

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gowthamgts/mailrelay/internal/models"
 )
@@ -39,9 +40,6 @@ const (
 
 // txtLookupFunc returns the TXT records for a DNS name.
 type txtLookupFunc func(ctx context.Context, name string) ([]string, error)
-
-// arcLookupTXT is replaced in tests.
-var arcLookupTXT txtLookupFunc = net.DefaultResolver.LookupTXT
 
 // arcTempError marks a transient DNS failure: the chain is neither proven
 // valid nor invalid.
@@ -65,6 +63,8 @@ type arcChain struct {
 // A valid chain only proves who sealed the message. Anyone can seal a message
 // with their own domain, so callers must check untrustedSealers before
 // believing the results.
+//
+// With an arcTempError, the returned chain is what the message claims.
 func verifyARC(ctx context.Context, rawEmail []byte, lookup txtLookupFunc) (*arcChain, error) {
 	fields, body := splitMessage(rawEmail)
 	sets, err := collectARCSets(fields)
@@ -82,20 +82,7 @@ func verifyARC(ctx context.Context, rawEmail []byte, lookup txtLookupFunc) (*arc
 	defer cancel()
 
 	latest := sets[len(sets)-1]
-	if err := verifyMessageSignature(ctx, fields, body, latest.messageSig, latest.messageSigTags, lookup); err != nil {
-		return nil, fmt.Errorf("%s i=%d: %w", arcMessageSigHeader, len(sets), err)
-	}
-	for i := len(sets); i >= 1; i-- {
-		if err := verifySeal(ctx, sets[:i], lookup); err != nil {
-			return nil, fmt.Errorf("%s i=%d: %w", arcSealHeader, i, err)
-		}
-	}
-
-	results, err := parseAuthResults(sets[0].authResults.value())
-	if err != nil {
-		return nil, fmt.Errorf("%s i=1: %w", arcAuthResultsHeader, err)
-	}
-	chain := &arcChain{results: results}
+	chain := &arcChain{}
 	addSealer := func(d string) {
 		if d = normalizeDomain(d); !slices.Contains(chain.sealers, d) {
 			chain.sealers = append(chain.sealers, d)
@@ -105,7 +92,32 @@ func verifyARC(ctx context.Context, rawEmail []byte, lookup txtLookupFunc) (*arc
 		addSealer(set.sealTags["d"])
 	}
 	addSealer(latest.messageSigTags["d"])
-	return chain, nil
+
+	// A signature that is wrong outweighs one that couldn't be checked.
+	var undecided error
+	check := func(err error) error {
+		var tempErr arcTempError
+		if errors.As(err, &tempErr) {
+			undecided = err
+			return nil
+		}
+		return err
+	}
+	if err := check(verifyMessageSignature(ctx, fields, body, latest.messageSig, latest.messageSigTags, lookup)); err != nil {
+		return nil, fmt.Errorf("%s i=%d: %w", arcMessageSigHeader, len(sets), err)
+	}
+	for i := len(sets); i >= 1; i-- {
+		if err := check(verifySeal(ctx, sets[:i], lookup)); err != nil {
+			return nil, fmt.Errorf("%s i=%d: %w", arcSealHeader, i, err)
+		}
+	}
+
+	results, err := parseAuthResults(sets[0].authResults.value())
+	if err != nil {
+		return nil, fmt.Errorf("%s i=1: %w", arcAuthResultsHeader, err)
+	}
+	chain.results = results
+	return chain, undecided
 }
 
 // untrustedSealers returns the sealers not in trusted. All of them have to be
@@ -124,9 +136,9 @@ func (c *arcChain) untrustedSealers(trusted []string) []string {
 // spfResult returns the preserved SPF result for the envelope domain, or none
 // if the first sealer checked a different one.
 func (c *arcChain) spfResult(envelopeFromDomain string) models.AuthCheckResult {
-	want := normalizeDomain(envelopeFromDomain)
+	want := reportedDomain(envelopeFromDomain)
 	for _, r := range c.results {
-		if r.method == "spf" && want != "" && addressDomain(r.props["smtp.mailfrom"]) == want {
+		if r.method == "spf" && want != "" && reportedDomain(r.props["smtp.mailfrom"]) == want {
 			return r.checkResult()
 		}
 	}
@@ -135,15 +147,14 @@ func (c *arcChain) spfResult(envelopeFromDomain string) models.AuthCheckResult {
 
 // dmarcResult returns the preserved DMARC result for the header From domain,
 // or none if the first sealer evaluated a different one. Sealers may report
-// the parent domain that published the policy.
+// the organizational domain, if that published the policy.
 func (c *arcChain) dmarcResult(headerFromDomain string) models.AuthCheckResult {
-	want := normalizeDomain(headerFromDomain)
+	want := reportedDomain(headerFromDomain)
 	for _, r := range c.results {
 		if r.method != "dmarc" || want == "" {
 			continue
 		}
-		got := addressDomain(r.props["header.from"])
-		if got == want || (strings.Contains(got, ".") && strings.HasSuffix(want, "."+got)) {
+		if got := reportedDomain(r.props["header.from"]); got == want || got == orgDomain(want) {
 			return r.checkResult()
 		}
 	}
@@ -157,6 +168,9 @@ type arcSet struct {
 	messageSigTags map[string]string
 	seal           *headerField
 	sealTags       map[string]string
+	// canonicalResults, canonicalSig and canonicalSeal are the headers as the
+	// seals sign them.
+	canonicalResults, canonicalSig, canonicalSeal string
 }
 
 // collectARCSets groups the ARC headers by instance and checks the chain's
@@ -226,6 +240,9 @@ func collectARCSets(fields []headerField) ([]arcSet, error) {
 		if cv := set.sealTags["cv"]; !strings.EqualFold(cv, wantCV) {
 			return nil, fmt.Errorf("%s i=%d: cv=%q, want %q", arcSealHeader, i, cv, wantCV)
 		}
+		set.canonicalResults = set.authResults.canonical(true) + "\r\n"
+		set.canonicalSig = set.messageSig.canonical(true) + "\r\n"
+		set.canonicalSeal = set.seal.canonical(true) + "\r\n"
 		sets = append(sets, *set)
 	}
 	return sets, nil
@@ -240,10 +257,10 @@ func verifySeal(ctx context.Context, sets []arcSet, lookup txtLookupFunc) error 
 	}
 	h := sha256.New()
 	for i, set := range sets {
-		h.Write([]byte(set.authResults.canonical(true) + "\r\n"))
-		h.Write([]byte(set.messageSig.canonical(true) + "\r\n"))
+		h.Write([]byte(set.canonicalResults))
+		h.Write([]byte(set.canonicalSig))
 		if i < len(sets)-1 {
-			h.Write([]byte(set.seal.canonical(true) + "\r\n"))
+			h.Write([]byte(set.canonicalSeal))
 		}
 	}
 	unsigned := last.seal.withoutSignature()
@@ -456,18 +473,27 @@ func (f *headerField) withoutSignature() headerField {
 // splitMessage splits a message into its header fields and body. Bare LF line
 // endings in the header are normalized to CRLF.
 func splitMessage(raw []byte) (fields []headerField, body []byte) {
+	var field []byte
+	flush := func() {
+		if len(field) > 0 {
+			fields = append(fields, headerField{raw: string(field)})
+			field = field[:0]
+		}
+	}
 	for len(raw) > 0 {
 		var line []byte
 		line, raw = cutLine(raw)
 		if len(line) == 0 {
 			break
 		}
-		if (line[0] == ' ' || line[0] == '\t') && len(fields) > 0 {
-			fields[len(fields)-1].raw += "\r\n" + string(line)
-			continue
+		if (line[0] == ' ' || line[0] == '\t') && len(field) > 0 {
+			field = append(field, "\r\n"...)
+		} else {
+			flush()
 		}
-		fields = append(fields, headerField{raw: string(line)})
+		field = append(field, line...)
 	}
+	flush()
 	return fields, raw
 }
 
@@ -596,6 +622,16 @@ func addressDomain(addr string) string {
 	return normalizeDomain(addr[strings.LastIndexByte(addr, '@')+1:])
 }
 
+// reportedDomain returns the domain of an address in an ARC result, or of a bare
+// domain, in the ASCII form the live checks use.
+func reportedDomain(addr string) string {
+	d, err := asciiDomain(addressDomain(addr))
+	if err != nil {
+		return ""
+	}
+	return d
+}
+
 // authMethodResult is one "method=result prop=value ..." entry of an
 // Authentication-Results header (RFC 8601 §2.2).
 type authMethodResult struct {
@@ -620,8 +656,10 @@ func (r authMethodResult) checkResult() models.AuthCheckResult {
 // they are tokenized properly rather than searched for "spf=pass".
 func parseAuthResults(s string) ([]authMethodResult, error) {
 	type pair struct {
-		key, value string
-		hasValue   bool
+		key, value []byte
+		// hasValue is set by "=", and ended once there is a value, which may be
+		// an empty quoted string.
+		hasValue, ended bool
 	}
 	var results []authMethodResult
 	var pairs []pair
@@ -631,21 +669,21 @@ func parseAuthResults(s string) ([]authMethodResult, error) {
 	gap := false
 
 	endPair := func() {
-		if cur.key != "" {
-			cur.key = strings.ToLower(cur.key)
+		if len(cur.key) > 0 {
 			pairs = append(pairs, cur)
 		}
 		cur, gap = pair{}, false
 	}
 	add := func(c rune) {
-		if gap && (!cur.hasValue || cur.value != "") {
+		if gap && (!cur.hasValue || cur.ended) {
 			endPair()
 		}
 		gap = false
 		if cur.hasValue {
-			cur.value += string(c)
+			cur.value = utf8.AppendRune(cur.value, c)
+			cur.ended = true
 		} else {
-			cur.key += string(c)
+			cur.key = utf8.AppendRune(cur.key, c)
 		}
 	}
 	endResult := func() {
@@ -654,14 +692,15 @@ func parseAuthResults(s string) ([]authMethodResult, error) {
 		if len(pairs) == 0 || !pairs[0].hasValue {
 			return // authserv-id or "none"
 		}
-		method, version, versioned := strings.Cut(pairs[0].key, "/")
+		method, version, versioned := strings.Cut(strings.ToLower(string(pairs[0].key)), "/")
 		if versioned && version != "1" {
 			return
 		}
-		r := authMethodResult{method: method, value: strings.ToLower(pairs[0].value), props: make(map[string]string)}
+		r := authMethodResult{method: method, value: strings.ToLower(string(pairs[0].value)), props: make(map[string]string)}
 		for _, p := range pairs[1:] {
-			if _, dup := r.props[p.key]; p.hasValue && !dup {
-				r.props[p.key] = p.value
+			key := strings.ToLower(string(p.key))
+			if _, dup := r.props[key]; p.hasValue && !dup {
+				r.props[key] = string(p.value)
 			}
 		}
 		results = append(results, r)
@@ -680,6 +719,7 @@ func parseAuthResults(s string) ([]authMethodResult, error) {
 		case quoted:
 			if c == '"' {
 				quoted = false
+				cur.ended = cur.hasValue
 			} else {
 				add(c)
 			}
@@ -690,12 +730,15 @@ func parseAuthResults(s string) ([]authMethodResult, error) {
 			depth--
 		case depth > 0:
 		case c == '"':
-			quoted = true
+			if gap && (!cur.hasValue || cur.ended) {
+				endPair()
+			}
+			gap, quoted = false, true
 		case c == ';':
 			endResult()
 		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
 			gap = true
-		case c == '=' && !cur.hasValue && cur.key != "":
+		case c == '=' && !cur.hasValue && len(cur.key) > 0:
 			cur.hasValue, gap = true, false
 		default:
 			add(c)

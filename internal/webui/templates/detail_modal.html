@@ -73,35 +73,31 @@
       </dl>
     </div>
 
+    {{/* Why the email was rejected */}}
+    {{if eq (printf "%s" .Email.Status) "rejected"}}
+    <div id="modal-rejection" class="rounded-xl bg-red-50 dark:bg-red-950/40 px-4 py-3 ring-1 ring-inset ring-red-600/10 dark:ring-red-500/20">
+      <h3 class="text-[13px] font-semibold text-red-800 dark:text-red-300">Why this email was rejected</h3>
+      <p class="mt-1 text-sm break-words text-red-700 dark:text-red-300/90">{{if .Email.RejectionReason}}{{.Email.RejectionReason}}{{else}}No reason was recorded.{{end}}</p>
+      <p class="mt-1 text-xs text-red-700/80 dark:text-red-300/70">The sending server got a 550 error, and no rules or webhooks ran.</p>
+    </div>
+    {{end}}
+
     {{/* Auth results */}}
-    {{if .Email.AuthResult}}
+    {{with .Email.AuthResult}}
     <div class="card">
       <div class="px-4 py-3 border-b border-border dark:border-zinc-800">
         <h3 class="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">Authentication</h3>
       </div>
-      <div class="p-3 flex flex-wrap gap-2">
-        {{$ar := .Email.AuthResult}}
-        <div class="flex items-center gap-1.5 rounded-lg border border-border dark:border-zinc-700 px-2.5 py-1 bg-muted/30 dark:bg-zinc-800/50">
-          <span class="text-xs text-muted-foreground dark:text-zinc-500">Transport</span>
-          <span class="text-xs font-semibold {{if $ar.TLS}}text-emerald-600 dark:text-emerald-400{{else}}text-muted-foreground dark:text-zinc-400{{end}}">{{if $ar.TLS}}TLS{{else}}Plaintext{{end}}</span>
+      <dl class="divide-y divide-border dark:divide-zinc-800">
+        {{template "auth_row" (dict "Name" "SPF" "Result" .SPF "Detail" .Details.SPF)}}
+        {{template "auth_row" (dict "Name" "DKIM" "Result" .DKIM "Detail" .Details.DKIM)}}
+        {{template "auth_row" (dict "Name" "DMARC" "Result" .DMARC "Detail" .Details.DMARC)}}
+        {{template "auth_row" (dict "Name" "ARC" "Result" .ARC "Detail" .Details.ARC)}}
+        <div class="grid grid-cols-[100px_1fr] px-4 py-3">
+          <dt class="text-xs font-medium text-muted-foreground dark:text-zinc-500 pt-0.5">Transport</dt>
+          <dd class="text-xs font-semibold pt-0.5 {{if .TLS}}text-emerald-600 dark:text-emerald-400{{else}}text-muted-foreground dark:text-zinc-400{{end}}">{{if .TLS}}TLS{{else}}Plaintext{{end}}</dd>
         </div>
-        <div class="flex items-center gap-1.5 rounded-lg border border-border dark:border-zinc-700 px-2.5 py-1 bg-muted/30 dark:bg-zinc-800/50">
-          <span class="text-xs text-muted-foreground dark:text-zinc-500">SPF</span>
-          <span class="text-xs font-semibold {{if eq (printf "%s" $ar.SPF) "pass"}}text-emerald-600 dark:text-emerald-400{{else if eq (printf "%s" $ar.SPF) "fail"}}text-red-600 dark:text-red-400{{else}}text-muted-foreground dark:text-zinc-400{{end}}">{{$ar.SPF}}</span>
-        </div>
-        <div class="flex items-center gap-1.5 rounded-lg border border-border dark:border-zinc-700 px-2.5 py-1 bg-muted/30 dark:bg-zinc-800/50">
-          <span class="text-xs text-muted-foreground dark:text-zinc-500">DKIM</span>
-          <span class="text-xs font-semibold {{if eq (printf "%s" $ar.DKIM) "pass"}}text-emerald-600 dark:text-emerald-400{{else if eq (printf "%s" $ar.DKIM) "fail"}}text-red-600 dark:text-red-400{{else}}text-muted-foreground dark:text-zinc-400{{end}}">{{$ar.DKIM}}</span>
-        </div>
-        <div class="flex items-center gap-1.5 rounded-lg border border-border dark:border-zinc-700 px-2.5 py-1 bg-muted/30 dark:bg-zinc-800/50">
-          <span class="text-xs text-muted-foreground dark:text-zinc-500">DMARC</span>
-          <span class="text-xs font-semibold {{if eq (printf "%s" $ar.DMARC) "pass"}}text-emerald-600 dark:text-emerald-400{{else if eq (printf "%s" $ar.DMARC) "fail"}}text-red-600 dark:text-red-400{{else}}text-muted-foreground dark:text-zinc-400{{end}}">{{$ar.DMARC}}</span>
-        </div>
-        <div class="flex items-center gap-1.5 rounded-lg border border-border dark:border-zinc-700 px-2.5 py-1 bg-muted/30 dark:bg-zinc-800/50">
-          <span class="text-xs text-muted-foreground dark:text-zinc-500">ARC</span>
-          <span class="text-xs font-semibold {{if eq (printf "%s" $ar.ARC) "pass"}}text-emerald-600 dark:text-emerald-400{{else if eq (printf "%s" $ar.ARC) "fail"}}text-red-600 dark:text-red-400{{else}}text-muted-foreground dark:text-zinc-400{{end}}">{{$ar.ARC}}</span>
-        </div>
-      </div>
+      </dl>
     </div>
     {{end}}
 
@@ -311,4 +307,15 @@
   };
 })();
 </script>
+{{end}}
+
+{{define "auth_row"}}
+{{$r := printf "%s" .Result}}
+<div class="grid grid-cols-[100px_1fr] px-4 py-3">
+  <dt class="text-xs font-medium text-muted-foreground dark:text-zinc-500 pt-0.5">{{.Name}}</dt>
+  <dd class="min-w-0">
+    <span class="block pt-0.5 text-xs font-semibold {{if eq $r "pass"}}text-emerald-600 dark:text-emerald-400{{else if eq $r "fail"}}text-red-600 dark:text-red-400{{else}}text-muted-foreground dark:text-zinc-400{{end}}">{{$r}}</span>
+    {{if .Detail}}<p class="mt-0.5 text-xs break-words text-muted-foreground dark:text-zinc-400">{{.Detail}}</p>{{end}}
+  </dd>
+</div>
 {{end}}

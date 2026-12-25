@@ -25,6 +25,8 @@ smtp:
     - "support@example.com"
 
 auth: # each check can be "off", "log", or "enforce"
+  # SPF and DKIM failures are accepted when DMARC passes, since forwarding can
+  # break either one. That needs all three on "log" or "enforce".
   spf: enforce # MAILRELAY_AUTH__SPF    (reject on fail. use "log" for testing.)
   dkim: enforce # MAILRELAY_AUTH__DKIM
   dmarc: enforce # MAILRELAY_AUTH__DMARC
@@ -33,7 +35,8 @@ auth: # each check can be "off", "log", or "enforce"
   # only if the ARC signatures verify and every sealer in the chain is listed.
   # Empty = forwarded mail gets the same live checks as any other mail.
   arc_trusted_sealers: []
-  #  - "google.com"
+  #  - "google.com" # Gmail, Google Workspace
+  #  - "messagingengine.com" # Fastmail
 
 http:
   addr: "127.0.0.1:2623" # MAILRELAY_HTTP__ADDR (HTTP server for health checks, metrics, and web UI)

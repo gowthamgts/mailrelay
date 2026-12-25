@@ -13,10 +13,11 @@ smtp:
   write_timeout: 60s
 
 auth:
+  # on "enforce", SPF and DKIM failures are accepted when DMARC passes, which needs all three on
   spf: "off"
   dkim: "off"
   dmarc: "off"
-  arc_trusted_sealers: [] # d= domains of ARC-Seal headers to trust, eg. "google.com"
+  arc_trusted_sealers: [] # d= domains of ARC-Seal headers to trust, eg. "google.com" or "messagingengine.com" (Fastmail)
 
 http:
   addr: "127.0.0.1:2623"

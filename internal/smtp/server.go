@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -128,6 +129,7 @@ func (s *Server) NewSession(c *gosmtp.Conn) (gosmtp.Session, error) {
 		server:     s,
 		tls:        encrypted,
 		remoteAddr: c.Conn().RemoteAddr(),
+		conn:       c,
 	}, nil
 }
 
@@ -135,6 +137,7 @@ type session struct {
 	tls        bool
 	server     *Server
 	remoteAddr net.Addr
+	conn       *gosmtp.Conn
 	from       string
 	to         []string
 }
@@ -176,6 +179,32 @@ func (s *session) Rcpt(to string, opts *gosmtp.RcptOptions) error {
 	return nil
 }
 
+const (
+	maxHeaderBytes  = 512 << 10
+	maxHeaderFields = 2000
+)
+
+// checkHeaderSize limits the header, separately from the message, because
+// checking signatures takes time that grows with both its size and field count.
+func checkHeaderSize(raw []byte) error {
+	size, fields := 0, 0
+	for rest := raw; len(rest) > 0; {
+		line, next := cutLine(rest)
+		if len(line) == 0 {
+			break
+		}
+		if line[0] != ' ' && line[0] != '\t' {
+			fields++
+		}
+		size += len(rest) - len(next)
+		if size > maxHeaderBytes || fields > maxHeaderFields {
+			return errors.New("headers too large")
+		}
+		rest = next
+	}
+	return nil
+}
+
 func (s *session) Data(r io.Reader) error {
 	start := time.Now()
 
@@ -186,13 +215,34 @@ func (s *session) Data(r io.Reader) error {
 
 	metrics.SMTPEmailSizeBytes.Observe(float64(len(rawData)))
 
-	authResult, err := VerifyAuth(context.Background(), s.server.getAuthConfig(), s.remoteAddr, s.from, rawData)
+	if err := checkHeaderSize(rawData); err != nil {
+		slog.Warn("rejected email", "error", err, "from", s.from)
+		metrics.SMTPEmailErrors.WithLabelValues("header_size").Inc()
+		return &gosmtp.SMTPError{Code: 552, EnhancedCode: gosmtp.EnhancedCode{5, 3, 4}, Message: "Message headers too large"}
+	}
+
+	authResult, err := VerifyAuth(context.Background(), s.server.getAuthConfig(), s.remoteAddr, s.conn.Hostname(), s.from, rawData)
 	authResult.TLS = s.tls
+	if errors.Is(err, errAuthUndecided) {
+		// Not recorded as rejected: the sender will try again.
+		slog.Warn("auth check undecided, asking the sender to retry", "error", err, "from", s.from)
+		metrics.SMTPEmailErrors.WithLabelValues("auth_dns").Inc()
+		return &gosmtp.SMTPError{
+			Code:         451,
+			EnhancedCode: gosmtp.EnhancedCode{4, 4, 3},
+			Message:      "Temporary DNS failure while authenticating the sender, try again later",
+		}
+	}
 	if err != nil {
 		slog.Error("auth check enforcement failure", "error", err, "from", s.from)
 		metrics.SMTPEmailErrors.WithLabelValues("auth").Inc()
 		if s.server.rejectionHandler != nil {
-			s.server.rejectionHandler(s.server.ctx, s.from, s.to, authResult, rawData, err.Error())
+			reason := err.Error()
+			var rejected *rejection
+			if errors.As(err, &rejected) {
+				reason = rejected.reason
+			}
+			s.server.rejectionHandler(s.server.ctx, s.from, s.to, authResult, rawData, reason)
 		}
 		return &gosmtp.SMTPError{
 			Code:         550,

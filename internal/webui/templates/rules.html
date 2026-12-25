@@ -451,12 +451,12 @@
       { value: 'from',            label: 'From',            placeholder: '*@netflix.com',  exact: 'info@netflix.com' },
       { value: 'to',              label: 'To',              placeholder: 'support@*',      exact: 'support@example.com', many: 'To addresses' },
       { value: 'cc',              label: 'CC',              placeholder: '*@team.com',     exact: 'lead@team.com',       many: 'CC addresses' },
-      { value: 'mail_from',       label: 'Mail From (envelope)', placeholder: '*@us-west-2.amazonses.com', exact: 'bounce@amazonses.com' },
+      { value: 'mail_from',       label: 'Mail From (envelope)', placeholder: '*@us-west-2.amazonses.com', exact: 'bounce@amazonses.com', forgeable: true },
       { value: 'rcpt_to',         label: 'Rcpt To (envelope)',   placeholder: 'alerts@*',  exact: 'alerts@example.com',  many: 'envelope recipients' },
       { value: 'subject',         label: 'Subject',         placeholder: 'ALERT* or /(?i)error/', exact: 'Daily report' },
       { value: 'from_domain',     label: 'From Domain',     placeholder: '*.netflix.com',  exact: 'netflix.com' },
       { value: 'to_domain',       label: 'To Domain',       placeholder: '*.example.com',  exact: 'alerts.example.com',  many: 'To domains' },
-      { value: 'mail_from_domain', label: 'Mail From Domain', placeholder: '*.amazonses.com', exact: 'amazonses.com' },
+      { value: 'mail_from_domain', label: 'Mail From Domain', placeholder: '*.amazonses.com', exact: 'amazonses.com', forgeable: true },
       { value: 'rcpt_to_domain',  label: 'Rcpt To Domain',  placeholder: '*.example.com',  exact: 'example.com',         many: 'envelope recipient domains' },
       { value: 'header',          label: 'Header',          placeholder: 'Value pattern',  exact: 'Header value', hasHeaderKey: true, many: 'header values' },
       { value: 'body',            label: 'Body',            placeholder: '/error|warning/', exact: 'Exact body text' }
@@ -488,15 +488,17 @@
 
     // Negated operators on multi-value fields pass only when no value matches,
     // which is easy to misread (e.g. "To not equals x" fails if x is one of many).
+    // The envelope sender is only checked by SPF, which DMARC can override.
     function updateCondNudge(row) {
       var f = fieldDef(row.querySelector('select[name="cond_field"]').value);
       var op = operatorDef(row.querySelector('select[name="cond_operator"]').value);
       var nudge = row.querySelector('.cond-nudge');
       var show = !!(f.many && op.negated);
-      nudge.classList.toggle('hidden', !show);
+      nudge.classList.toggle('hidden', !show && !f.forgeable);
       var noun = f.many;
       if (f.hasHeaderKey) noun = (row.querySelector('.cond-header-input').value.trim() || 'header') + ' values';
-      nudge.querySelector('span').textContent = show ? 'Passes only when none of the ' + noun + ' ' + op.negated + '.' : '';
+      nudge.querySelector('span').textContent = show ? 'Passes only when none of the ' + noun + ' ' + op.negated + '.' :
+        f.forgeable ? 'This can be forged even when DMARC passes. Match on From to identify the sender.' : '';
     }
 
     function fieldDef(value) {

@@ -110,6 +110,7 @@
               {{template "auth_select" (dict "Label" "SPF" "Name" "auth_spf" "Value" .Config.Auth.SPF)}}
               {{template "auth_select" (dict "Label" "DKIM" "Name" "auth_dkim" "Value" .Config.Auth.DKIM)}}
               {{template "auth_select" (dict "Label" "DMARC" "Name" "auth_dmarc" "Value" .Config.Auth.DMARC)}}
+              <p class="px-5 py-3 text-xs text-muted-foreground dark:text-zinc-500">SPF and DKIM failures are accepted when DMARC passes, because forwarding can break either one. Keep all three on log or enforce for this to work.</p>
               <div class="px-5 py-3">
                 <div class="flex items-center justify-between gap-4">
                   <span class="text-sm text-muted-foreground dark:text-zinc-400">Trusted ARC Sealers</span>

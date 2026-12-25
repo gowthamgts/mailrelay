@@ -11,7 +11,7 @@ How payloads and templates work is covered in the [README](../README.md#payload)
 
 A request counts as delivered on any 2xx response. A 4xx response isn't retried, since sending the same payload again won't help. 5xx responses, connection errors and timeouts are retried with exponential backoff (`retry.*` in the config, or per rule).
 
-To decide whether a sender is genuine, use `auth_result.dmarc`. Don't rely on `auth_result.arc`: `pass` only means the ARC signatures verify, and anyone can sign a chain with their own domain. See [Auth checks and forwarded mail](troubleshooting.md#auth-checks-and-forwarded-mail).
+To decide whether a sender is genuine, use `auth_result.dmarc`. Don't rely on `auth_result.arc`: `pass` only means the ARC signatures verify, and anyone can sign a chain with their own domain. `auth_result.details` explains each result for people to read; its wording can change, so don't parse it. See [Auth checks and forwarded mail](troubleshooting.md#auth-checks-and-forwarded-mail).
 
 ## Securing your receivers
 
