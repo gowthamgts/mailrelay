@@ -73,13 +73,13 @@
           <p class="text-sm text-zinc-500">Every rule that matches an email fires its webhook.</p>
         </div>
         <button onclick="openFormModal()" class="btn-primary inline-flex items-center justify-center gap-1.5 rounded-lg px-3 h-9 text-sm shadow-sm transition-all btn-press shrink-0">
-          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
+          {{icon "plus" "h-4 w-4"}}
           New rule
         </button>
       </div>
 
-      <details class="card p-4 mb-4">
-        <summary class="cursor-pointer text-sm font-medium">Import / export rules</summary>
+      <details class="group card p-4 mb-4">
+        <summary class="flex items-center gap-1.5 list-none [&::-webkit-details-marker]:hidden cursor-pointer text-sm font-medium">{{icon "chevron-right" "h-4 w-4 shrink-0 text-zinc-500 transition-transform group-open:rotate-90"}}Import / export rules</summary>
         <div class="mt-3 space-y-3 text-sm">
           <p class="text-muted-foreground dark:text-zinc-400">Exports include all settings and may contain secrets in URLs, headers and templates. Store files securely.</p>
           <div class="flex flex-wrap gap-3"><a class="inline-flex items-center rounded-lg border border-border dark:border-zinc-700 hover:bg-muted dark:hover:bg-zinc-800 px-3 py-2" href="/rules/export">Export YAML</a><a class="inline-flex items-center rounded-lg border border-border dark:border-zinc-700 hover:bg-muted dark:hover:bg-zinc-800 px-3 py-2" href="/rules/export?format=json">Export JSON</a></div>
@@ -116,9 +116,9 @@
           data-rule-webhook-max-wait="{{if .Webhook.MaxWait}}{{.Webhook.MaxWait}}{{end}}"
           data-rule-webhook-retry-on-timeout="{{if .Webhook.RetryOnTimeout}}{{if derefBool .Webhook.RetryOnTimeout}}yes{{else}}no{{end}}{{end}}"
         >
-          <div class="flex items-start gap-3 px-4 py-3.5 sm:px-5 {{if and (not .Enabled) (not .PendingApproval)}}opacity-55{{end}}">
+          <div class="flex items-start gap-3 px-4 py-3.5 sm:px-5">
             <span class="mt-1.5 inline-flex h-2 w-2 shrink-0 rounded-full {{if .Enabled}}bg-emerald-500{{else if .PendingApproval}}bg-amber-500{{else}}bg-zinc-300 dark:bg-zinc-600{{end}}" title="{{if .Enabled}}Enabled{{else if .PendingApproval}}Needs approval{{else}}Paused{{end}}"></span>
-            <div class="min-w-0 flex-1">
+            <div class="min-w-0 flex-1 {{if and (not .Enabled) (not .PendingApproval)}}opacity-55{{end}}">
               <div class="flex items-center gap-2">
                 <h3 class="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">{{.Name}}</h3>
                 {{if .PendingApproval}}<span class="shrink-0 rounded-full bg-amber-50 dark:bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400">Needs approval</span>
@@ -141,7 +141,7 @@
                 {{end}}
               </div>
               <div class="mt-2 flex items-center gap-2 min-w-0 text-xs text-zinc-500">
-                <svg class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" /></svg>
+                {{icon "arrow-right" "h-3.5 w-3.5 shrink-0"}}
                 <span class="shrink-0 font-mono text-[11px] font-medium text-zinc-600 dark:text-zinc-400">{{.Webhook.Method}}</span>
                 <span class="font-mono text-[11px] {{if .PendingApproval}}break-all{{else}}truncate{{end}}">{{.Webhook.URL}}</span>
               </div>
@@ -179,16 +179,16 @@
                 <button type="submit" title="{{if .Enabled}}Pause{{else}}Resume{{end}}" aria-label="{{if .Enabled}}Pause{{else}}Resume{{end}} rule"
                   class="inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors">
                   {{if .Enabled}}
-                  <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 5.25v13.5m-7.5-13.5v13.5" /></svg>
+                  {{icon "pause" "h-4 w-4 fill-current"}}
                   {{else}}
-                  <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.348a1.125 1.125 0 010 1.971l-11.54 6.347a1.125 1.125 0 01-1.667-.985V5.653z" /></svg>
+                  {{icon "play" "h-4 w-4 fill-current"}}
                   {{end}}
                 </button>
               </form>
               {{end}}
               <button onclick="openEditFromCard(this.closest('[data-rule-id]'))" title="Edit" aria-label="Edit rule"
                 class="inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors">
-                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" /></svg>
+                {{icon "square-pen" "h-4 w-4"}}
               </button>
               <button
                 hx-delete="/rules/{{.ID}}"
@@ -196,7 +196,7 @@
                 hx-swap="none"
                 title="Delete" aria-label="Delete rule"
                 class="inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors">
-                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" /></svg>
+                {{icon "trash-2" "h-4 w-4"}}
               </button>
             </div>
           </div>
@@ -206,12 +206,12 @@
       {{else}}
       <div class="card p-12 text-center">
         <div class="flex h-14 w-14 items-center justify-center rounded-full bg-muted dark:bg-zinc-800 mx-auto mb-4">
-          <svg class="h-7 w-7 text-muted-foreground dark:text-zinc-500" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.241-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.991l1.004.827c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.992l-1.004-.827a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z" /><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
+          {{icon "settings" "h-7 w-7 text-muted-foreground dark:text-zinc-500 [stroke-width:1.25]"}}
         </div>
         <p class="text-sm font-medium text-foreground dark:text-zinc-200">No rules configured</p>
         <p class="text-sm text-muted-foreground dark:text-zinc-500 mt-1">Create your first rule to start routing emails to webhooks</p>
         <button onclick="openFormModal()" class="btn-primary mt-5 inline-flex items-center gap-1.5 rounded-lg px-4 h-9 text-sm shadow-sm transition-all btn-press">
-          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
+          {{icon "plus" "h-4 w-4"}}
           New rule
         </button>
       </div>
@@ -233,7 +233,7 @@
             <p id="form-subtitle" class="text-sm text-muted-foreground dark:text-zinc-500 mt-0.5">Route matching emails to a webhook endpoint</p>
           </div>
           <button onclick="closeFormModal()" class="inline-flex h-8 w-8 items-center justify-center rounded-lg hover:bg-muted dark:hover:bg-zinc-800 text-muted-foreground dark:text-zinc-400 transition-colors shrink-0">
-            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+            {{icon "x" "h-4 w-4"}}
           </button>
         </div>
 
@@ -275,7 +275,7 @@
             </div>
 
             <button type="button" onclick="addCondition()" class="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-dashed border-black/[0.12] dark:border-white/[0.1] px-3 h-8 text-xs font-medium text-muted-foreground dark:text-zinc-400 hover:text-foreground dark:hover:text-zinc-200 hover:border-black/[0.2] dark:hover:border-white/[0.15] hover:bg-muted/50 dark:hover:bg-zinc-800/50 transition-all">
-              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
+              {{icon "plus" "h-3.5 w-3.5"}}
               Add condition
             </button>
             <p id="no-conditions-hint" class="mt-2 text-xs text-muted-foreground dark:text-zinc-500 italic">No conditions — rule matches all emails (catch-all)</p>
@@ -308,7 +308,7 @@
                       class="input-field h-10 w-full rounded-lg border border-border dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-sm font-mono dark:text-zinc-200 placeholder:text-muted-foreground dark:placeholder:text-zinc-500">
                     <button type="button" id="test-webhook-btn" onclick="testWebhook()"
                       class="shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-border dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3 h-10 text-xs font-medium text-muted-foreground dark:text-zinc-400 hover:text-foreground dark:hover:text-zinc-200 hover:bg-muted dark:hover:bg-zinc-700 shadow-sm transition-all btn-press">
-                      <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9.348 14.652a3.75 3.75 0 010-5.304m5.304 0a3.75 3.75 0 010 5.304m-7.425 2.121a6.75 6.75 0 010-9.546m9.546 0a6.75 6.75 0 010 9.546M5.106 18.894c-3.808-3.807-3.808-9.98 0-13.788m13.788 0c3.808 3.808 3.808 9.981 0 13.789M12 12h.008v.008H12V12zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" /></svg>
+                      {{icon "radio" "h-3.5 w-3.5"}}
                       Test
                     </button>
                   </div>
@@ -337,7 +337,7 @@
                   <div class="tmpl-help">
                     <button type="button" aria-label="Show available template variables" aria-describedby="tmpl-vars-popover"
                       class="inline-flex items-center justify-center h-4 w-4 rounded-full text-muted-foreground dark:text-zinc-500 hover:text-amber-600 dark:hover:text-amber-400 focus:text-amber-600 dark:focus:text-amber-400 focus:outline-none transition-colors">
-                      <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9 5.25h.008v.008H12v-.008z" /></svg>
+                      {{icon "circle-question-mark" "h-4 w-4"}}
                     </button>
                     <div id="tmpl-vars-popover" role="tooltip" class="tmpl-help-popover absolute left-0 bottom-full pb-2 z-30 w-[24rem] max-w-full">
                       <div class="rounded-xl border border-black/[0.08] dark:border-white/[0.08] bg-white dark:bg-zinc-900 shadow-xl p-3">
@@ -366,7 +366,7 @@
           {{/* Advanced (per-webhook overrides) */}}
           <div class="border-t border-border dark:border-zinc-800 px-6 sm:px-8 pt-4 pb-6">
             <button type="button" onclick="toggleAdvanced()" class="flex items-center gap-2 text-sm font-medium text-muted-foreground dark:text-zinc-400 hover:text-foreground dark:hover:text-zinc-200 transition-colors">
-              <svg id="advanced-chevron" class="h-4 w-4 transition-transform" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+              <span id="advanced-chevron" class="inline-flex transition-transform">{{icon "chevron-right" "h-4 w-4"}}</span>
               Advanced
               <span class="text-xs text-muted-foreground dark:text-zinc-500 font-normal">(per-webhook overrides)</span>
             </button>
@@ -416,7 +416,7 @@
               class="inline-flex items-center rounded-lg border border-border dark:border-zinc-700 bg-white dark:bg-zinc-800 px-4 h-10 text-sm font-medium text-muted-foreground dark:text-zinc-400 hover:text-foreground dark:hover:text-zinc-200 hover:bg-muted dark:hover:bg-zinc-700 shadow-sm transition-all">Cancel</button>
             <button type="submit" id="form-submit-btn"
               class="btn-primary inline-flex items-center gap-2 rounded-lg px-5 h-10 text-sm shadow-sm transition-all btn-press">
-              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
+              {{icon "plus" "h-4 w-4"}}
               <span>Create Rule</span>
             </button>
           </div>
@@ -525,11 +525,11 @@
 
       // Remove button
       var removeHtml = '<button type="button" onclick="removeCondition(this)" aria-label="Remove condition" class="ml-auto shrink-0 inline-flex items-center justify-center h-9 w-9 rounded-lg text-muted-foreground dark:text-zinc-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950 transition-colors">' +
-        '<svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>' +
+        '{{icon "x" "h-3.5 w-3.5"}}' +
         '</button>';
 
       var nudgeHtml = '<p class="cond-nudge hidden mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground dark:text-zinc-500">' +
-        '<svg class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" /></svg>' +
+        '{{icon "info" "h-3.5 w-3.5 shrink-0"}}' +
         '<span></span></p>';
 
       row.innerHTML = '<div class="flex flex-wrap items-start gap-2">' + selectHtml + headerKeyHtml + operatorHtml +
@@ -644,7 +644,7 @@
 
       if (editData) {
         title.textContent = 'Edit Rule';
-        submitBtn.innerHTML = '<svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg><span>Save Changes</span>';
+        submitBtn.innerHTML = '{{icon "check" "h-4 w-4"}}<span>Save Changes</span>';
         form.action = '/rules/' + editData.id;
 
         document.getElementById('name').value = editData.name || '';
@@ -676,7 +676,7 @@
         }
       } else {
         title.textContent = 'Create Rule';
-        submitBtn.innerHTML = '<svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg><span>Create Rule</span>';
+        submitBtn.innerHTML = '{{icon "plus" "h-4 w-4"}}<span>Create Rule</span>';
         form.action = '/rules';
       }
 
@@ -909,10 +909,10 @@
       hint.classList.add('hidden');
       var html = '';
       for (var i = 0; i < result.errors.length; i++) {
-        html += '<div class="flex items-start gap-1.5 text-red-600 dark:text-red-400 mb-1"><svg class="h-3.5 w-3.5 mt-0.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" /></svg><span>' + escapeHtml(result.errors[i]) + '</span></div>';
+        html += '<div class="flex items-start gap-1.5 text-red-600 dark:text-red-400 mb-1">{{icon "circle-alert" "h-3.5 w-3.5 mt-0.5 shrink-0"}}<span>' + escapeHtml(result.errors[i]) + '</span></div>';
       }
       for (var i = 0; i < result.warnings.length; i++) {
-        html += '<div class="flex items-start gap-1.5 text-amber-600 dark:text-amber-400 mb-1"><svg class="h-3.5 w-3.5 mt-0.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126z" /></svg><span>' + escapeHtml(result.warnings[i]) + '</span></div>';
+        html += '<div class="flex items-start gap-1.5 text-amber-600 dark:text-amber-400 mb-1">{{icon "triangle-alert" "h-3.5 w-3.5 mt-0.5 shrink-0"}}<span>' + escapeHtml(result.warnings[i]) + '</span></div>';
       }
       el.innerHTML = html;
       el.classList.remove('hidden');
@@ -1250,7 +1250,7 @@
       }
 
       btn.disabled = true;
-      btn.innerHTML = '<svg class="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg> Testing...';
+      btn.innerHTML = '{{icon "loader-circle" "h-3.5 w-3.5 animate-spin"}} Testing...';
       resultDiv.classList.add('hidden');
 
       var formData = new FormData(document.getElementById("rule-form"));
@@ -1264,11 +1264,11 @@
           if (data.success) {
             var ok = data.status_code >= 200 && data.status_code < 300;
             resultDiv.innerHTML = (ok
-              ? '<span class="text-emerald-600 dark:text-emerald-400 flex items-center gap-1"><svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg> Reachable (HTTP ' + data.status_code + ')</span>'
-              : '<span class="text-amber-600 dark:text-amber-400 flex items-center gap-1"><svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" /></svg> Reachable, but returned HTTP ' + data.status_code + '</span>') +
+              ? '<span class="text-emerald-600 dark:text-emerald-400 flex items-center gap-1">{{icon "circle-check" "h-3.5 w-3.5"}} Reachable (HTTP ' + data.status_code + ')</span>'
+              : '<span class="text-amber-600 dark:text-amber-400 flex items-center gap-1">{{icon "circle-alert" "h-3.5 w-3.5"}} Reachable, but returned HTTP ' + data.status_code + '</span>') +
               renderTestResponse(data);
           } else {
-            resultDiv.innerHTML = '<span class="text-red-600 dark:text-red-400 flex items-center gap-1"><svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" /></svg> Unreachable: ' + escapeHtml(data.error) + '</span>';
+            resultDiv.innerHTML = '<span class="text-red-600 dark:text-red-400 flex items-center gap-1">{{icon "circle-alert" "h-3.5 w-3.5"}} Unreachable: ' + escapeHtml(data.error) + '</span>';
           }
           resultDiv.classList.remove('hidden');
         })
@@ -1278,7 +1278,7 @@
         })
         .finally(function() {
           btn.disabled = false;
-          btn.innerHTML = '<svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9.348 14.652a3.75 3.75 0 010-5.304m5.304 0a3.75 3.75 0 010 5.304m-7.425 2.121a6.75 6.75 0 010-9.546m9.546 0a6.75 6.75 0 010 9.546M5.106 18.894c-3.808-3.807-3.808-9.98 0-13.788m13.788 0c3.808 3.808 3.808 9.981 0 13.789M12 12h.008v.008H12V12zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" /></svg> Test';
+          btn.innerHTML = '{{icon "radio" "h-3.5 w-3.5"}} Test';
         });
     }
 

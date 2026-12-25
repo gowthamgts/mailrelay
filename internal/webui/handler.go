@@ -275,6 +275,7 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 		"durationSeconds": func(d time.Duration) int {
 			return int(d.Seconds())
 		},
+		"icon":        icon,
 		"ruleVersion": ruleVersion,
 		"urlHost":     urlHost,
 		"derefBool": func(b *bool) bool {

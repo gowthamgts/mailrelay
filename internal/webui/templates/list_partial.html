@@ -15,7 +15,7 @@
       <tr>
         <td colspan="5" class="px-4 py-20 text-center">
           <div class="flex flex-col items-center gap-2">
-            <svg class="h-8 w-8 text-zinc-300 dark:text-zinc-600" fill="none" viewBox="0 0 24 24" stroke-width="1.25" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 13.5h3.86a2.25 2.25 0 012.012 1.244l.256.512a2.25 2.25 0 002.013 1.244h3.218a2.25 2.25 0 002.013-1.244l.256-.512a2.25 2.25 0 012.013-1.244h3.859m-19.5.338V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18v-4.162c0-.224-.034-.447-.1-.661L19.24 5.338a2.25 2.25 0 00-2.15-1.588H6.911a2.25 2.25 0 00-2.15 1.588L2.35 13.177a2.25 2.25 0 00-.1.661z" /></svg>
+            {{icon "inbox" "h-8 w-8 text-zinc-300 dark:text-zinc-600 [stroke-width:1.25]"}}
             <p class="text-sm font-medium text-zinc-700 dark:text-zinc-300">No emails found</p>
             <p class="text-xs text-zinc-500">{{if or .Filter.Status .Filter.Search}}Try a different filter or search term.{{else}}Emails show up here as soon as the SMTP server receives them.{{end}}</p>
           </div>
@@ -51,7 +51,7 @@
       {{if gt .Page 1}}
       <a href="/?page={{sub .Page 1}}{{if .Filter.Status}}&status={{.Filter.Status}}{{end}}{{if .Filter.Search}}&q={{.Filter.Search}}{{end}}"
          class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-black/[0.08] dark:border-white/[0.07] text-sm hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors">
-        <svg class="h-4 w-4 text-muted-foreground dark:text-zinc-400" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" /></svg>
+        {{icon "chevron-left" "h-4 w-4 text-muted-foreground dark:text-zinc-400"}}
       </a>
       {{end}}
       {{range pageNumbers .Page .TotalPages}}
@@ -64,7 +64,7 @@
       {{if lt .Page .TotalPages}}
       <a href="/?page={{add .Page 1}}{{if .Filter.Status}}&status={{.Filter.Status}}{{end}}{{if .Filter.Search}}&q={{.Filter.Search}}{{end}}"
          class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-black/[0.08] dark:border-white/[0.07] text-sm hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors">
-        <svg class="h-4 w-4 text-muted-foreground dark:text-zinc-400" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        {{icon "chevron-right" "h-4 w-4 text-muted-foreground dark:text-zinc-400"}}
       </a>
       {{end}}
     </nav>
