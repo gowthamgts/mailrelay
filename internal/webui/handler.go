@@ -1187,31 +1187,25 @@ func (h *Handler) handleRuleToggle(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleRuleDuplicate(w http.ResponseWriter, r *http.Request) {
 	unlock := h.lockRules()
 	defer unlock()
-	rule, err := h.store.GetRule(r.Context(), r.PathValue("id"))
-	if err != nil {
-		http.Error(w, "Not Found", http.StatusNotFound)
-		return
-	}
-
-	existing, err := h.store.ListRules(r.Context())
+	records, err := h.store.ListRules(r.Context())
 	if err != nil {
 		slog.Error("failed to list rules", "error", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
-	position, err := h.store.NextRulePosition(r.Context())
-	if err != nil {
-		slog.Error("failed to get next rule position", "error", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	i := slices.IndexFunc(records, func(rule models.RuleRecord) bool { return rule.ID == r.PathValue("id") })
+	if i < 0 {
+		http.Error(w, "Not Found", http.StatusNotFound)
 		return
 	}
+	rule := records[i]
 
 	// The engine only holds enabled rules, so it doesn't need reloading.
 	if err := h.store.SaveRule(r.Context(), &models.RuleRecord{
-		Name:            copyName(rule.Name, existing),
+		Name:            copyName(rule.Name, records),
 		Match:           rule.Match,
 		Webhook:         rule.Webhook,
-		Position:        position,
+		Position:        records[0].Position + 1, // the highest is listed first
 		PendingApproval: rule.PendingApproval,
 	}); err != nil {
 		slog.Error("failed to duplicate rule", "error", err)

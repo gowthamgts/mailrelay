@@ -21,7 +21,13 @@ func icon(name, classes string) (template.HTML, error) {
 	if err != nil {
 		return "", fmt.Errorf("unknown icon %q", name)
 	}
-	_, svg, found := strings.Cut(string(file), "\n>")
+	return inlineIcon(name, string(file), classes)
+}
+
+// inlineIcon replaces the opening tag of a Lucide SVG file with a shorter one that
+// has the CSS classes.
+func inlineIcon(name, file, classes string) (template.HTML, error) {
+	_, svg, found := strings.Cut(file, "\n>")
 	if !found {
 		return "", fmt.Errorf("icon %q isn't in the Lucide format", name)
 	}

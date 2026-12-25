@@ -705,6 +705,28 @@ func TestRuleDuplicate(t *testing.T) {
 	}
 }
 
+func TestRuleDuplicateFailures(t *testing.T) {
+	e := newTestEnv(t)
+	rule := e.saveRule(t, "a", "https://example.com/")
+	duplicate := func() int {
+		return e.do(t, "POST", "/rules/"+rule.ID+"/duplicate", nil, false).Code
+	}
+
+	e.exec(t, `CREATE TRIGGER no_insert BEFORE INSERT ON rules BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	if code := duplicate(); code != http.StatusInternalServerError {
+		t.Errorf("failed save = %d", code)
+	}
+	if list, err := e.store.ListRules(context.Background()); err != nil || len(list) != 1 {
+		t.Errorf("rules = %+v, %v", list, err)
+	}
+	e.exec(t, `DROP TRIGGER no_insert`)
+
+	e.exec(t, `UPDATE rules SET match_config = '{'`)
+	if code := duplicate(); code != http.StatusInternalServerError {
+		t.Errorf("unreadable rules = %d", code)
+	}
+}
+
 func TestParseRuleFormErrors(t *testing.T) {
 	cases := map[string][2]string{
 		"missing name":       {"name", ""},

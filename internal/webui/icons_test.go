@@ -36,7 +36,7 @@ func TestTemplateIconsExist(t *testing.T) {
 	if _, err := icon("missing", ""); err == nil {
 		t.Error("no error for a missing icon")
 	}
-	if _, err := icon("../icons/LICENSE", ""); err == nil {
-		t.Error("no error for a file that isn't an icon")
+	if _, err := inlineIcon("other", `<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>`, ""); err == nil {
+		t.Error("no error for an icon in another format")
 	}
 }
