@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -81,16 +82,32 @@ func newTestHarness(t *testing.T, smtpCfg models.SMTPConfig) *testHarness {
 	}
 }
 
-// freePort returns an available TCP port on localhost.
+// nextPort is the offset of the next port freePort tries. It starts at random so
+// that test runs at the same time don't try the same ports.
+var nextPort = func() *atomic.Uint32 {
+	var n atomic.Uint32
+	n.Store(rand.Uint32N(1 << 16))
+	return &n
+}()
+
+// freePort returns an available TCP port on localhost. Nothing holds the port
+// until the caller listens on it, so it comes from below the range the OS assigns
+// from. Otherwise a test server in another package could get the same port, and
+// receive the requests meant for the caller.
 func freePort(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("freePort: %v", err)
+	const first, count = 20000, 12000
+	for range 100 {
+		addr := fmt.Sprintf("127.0.0.1:%d", first+nextPort.Add(1)%count)
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			continue
+		}
+		l.Close()
+		return addr
 	}
-	addr := l.Addr().String()
-	l.Close()
-	return addr
+	t.Fatal("freePort: no free port found")
+	return ""
 }
 
 // sendEmail sends a minimal RFC 5322 message via SMTP.
