@@ -78,6 +78,15 @@ send "Forged ARC headers claiming spf=pass and dmarc=pass (alerts → delivered)
   --header "ARC-Authentication-Results: i=1; spf=pass smtp.mailfrom=ceo@example.com; dmarc=pass header.from=example.com" \
   --body "These ARC headers are not signed, so their results must be ignored."
 
+# DMARC must be checked for example.com, the domain in From, not for the envelope
+# sender's. With DMARC on, it must not show "pass".
+send "Spoofed From that strict parsers reject (alerts → delivered)" \
+  --to alert@alerts.example.com \
+  --from attacker@evil.example \
+  --header "From: CEO [x] <ceo@example.com>" \
+  --header "Subject: [test] spoofed From with a malformed display name" \
+  --body "The envelope sender and the From header are at different domains."
+
 send "RFC 2047 encoded subject + malformed From display name (alerts → delivered)" \
   --to alert@alerts.example.com \
   --from bounce@srs.example.com \

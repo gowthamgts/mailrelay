@@ -16,6 +16,11 @@ import (
 	"github.com/gowthamgts/mailrelay/internal/models"
 )
 
+// maxMultipartDepth is far more nesting than real mail has. Every level is read
+// through all the ones around it, so without a limit a small message could take
+// minutes to parse or exhaust the stack.
+const maxMultipartDepth = 20
+
 // ParseEmail reads a raw email message and returns a ParsedEmail.
 func ParseEmail(r io.Reader) (*models.ParsedEmail, error) {
 	msg, err := mail.ReadMessage(r)
@@ -48,7 +53,7 @@ func ParseEmail(r io.Reader) (*models.ParsedEmail, error) {
 	}
 
 	if strings.HasPrefix(mediaType, "multipart/") {
-		if err := parseMultipart(msg.Body, params["boundary"], email); err != nil {
+		if err := parseMultipart(msg.Body, params["boundary"], email, 1); err != nil {
 			return nil, fmt.Errorf("parsing multipart: %w", err)
 		}
 	} else {
@@ -124,7 +129,10 @@ func parseAddressList(v string) []string {
 	return looseAddrRe.FindAllString(v, -1)
 }
 
-func parseMultipart(r io.Reader, boundary string, email *models.ParsedEmail) error {
+func parseMultipart(r io.Reader, boundary string, email *models.ParsedEmail, depth int) error {
+	if depth > maxMultipartDepth {
+		return fmt.Errorf("more than %d nested multipart levels", maxMultipartDepth)
+	}
 	mr := multipart.NewReader(r, boundary)
 	for {
 		part, err := mr.NextPart()
@@ -147,7 +155,7 @@ func parseMultipart(r io.Reader, boundary string, email *models.ParsedEmail) err
 
 		// Handle nested multipart.
 		if strings.HasPrefix(mediaType, "multipart/") {
-			if err := parseMultipart(part, params["boundary"], email); err != nil {
+			if err := parseMultipart(part, params["boundary"], email, depth+1); err != nil {
 				return err
 			}
 			continue

@@ -15,43 +15,68 @@ import (
 	"github.com/emersion/go-msgauth/dmarc"
 	"github.com/gowthamgts/mailrelay/internal/metrics"
 	"github.com/gowthamgts/mailrelay/internal/models"
+	"golang.org/x/net/publicsuffix"
 )
 
-// parseHeaderFromDomain extracts the domain from the email's RFC5322 From:
-// header. DMARC requires the lookup and alignment check to use this domain,
-// not the SMTP envelope from domain (RFC 7489 §6.6.1).
-func parseHeaderFromDomain(rawEmail []byte) string {
+// maxDKIMSignatures bounds the work one message can cause: each signature costs
+// a DNS lookup and a hash of the whole body.
+const maxDKIMSignatures = 10
+
+// dmarcLookupTXT is replaced in tests.
+var dmarcLookupTXT = net.LookupTXT
+
+// headerFromDomain returns the domain of the From header, which is what DMARC
+// authenticates (RFC 7489 §6.6.1). It is empty if there is no From header.
+//
+// The address is parsed exactly as in ParseEmail, so DMARC always checks the
+// domain that rules and webhooks see. An error means that no single domain can
+// be checked: anything DMARC said about it could be about the wrong sender.
+func headerFromDomain(rawEmail []byte) (string, error) {
 	msg, err := mail.ReadMessage(bytes.NewReader(rawEmail))
 	if err != nil {
-		return ""
+		return "", nil // ParseEmail refuses the message
 	}
-	fromHdr := msg.Header.Get("From")
-	if fromHdr == "" {
-		return ""
+	headers := msg.Header["From"]
+	if len(headers) == 0 {
+		return "", nil
 	}
-	addrs, err := mail.ParseAddressList(fromHdr)
-	if err != nil || len(addrs) == 0 {
-		return ""
+	if len(headers) > 1 {
+		return "", fmt.Errorf("message has %d From headers", len(headers))
 	}
-	parts := strings.SplitN(addrs[0].Address, "@", 2)
-	if len(parts) == 2 {
-		return strings.ToLower(parts[1])
+	domain := ""
+	for _, addr := range parseAddressList(headers[0]) {
+		d := addressDomain(addr)
+		if d == "" || domain != "" && d != domain {
+			return "", errors.New("addresses at different domains in the From header")
+		}
+		domain = d
 	}
-	return ""
+	if domain == "" {
+		return "", errors.New("no address in the From header")
+	}
+	return domain, nil
 }
 
-// orgDomain returns the organisational domain (eTLD+1 approximation) used in
-// DMARC relaxed-mode alignment. Without a Public Suffix List we approximate
-// by taking the last two labels (e.g. mail.example.com → example.com). This
-// is correct for most gTLDs (.com/.net/.org) but may be wrong for some
-// two-level ccTLDs (e.g. .co.uk). We accept this limitation rather than
-// pulling in a full PSL dependency.
+// orgDomain returns the organizational domain used in relaxed alignment: the
+// public suffix plus one label, so that a.co.uk and b.co.uk are unrelated
+// (RFC 7489 §3.2).
 func orgDomain(domain string) string {
-	parts := strings.Split(strings.ToLower(domain), ".")
-	if len(parts) <= 2 {
-		return strings.ToLower(domain)
+	domain = normalizeDomain(domain)
+	if org, err := publicsuffix.EffectiveTLDPlusOne(domain); err == nil {
+		return org
 	}
-	return strings.Join(parts[len(parts)-2:], ".")
+	return domain // is itself a public suffix, or not a domain name
+}
+
+// lookupDMARC returns the policy record for a From domain. Subdomains without
+// their own record are covered by the organizational domain's (RFC 7489 §6.6.3).
+func lookupDMARC(domain string) (*dmarc.Record, error) {
+	opts := &dmarc.LookupOptions{LookupTXT: dmarcLookupTXT}
+	record, err := dmarc.LookupWithOptions(domain, opts)
+	if org := orgDomain(domain); errors.Is(err, dmarc.ErrNoPolicy) && org != domain {
+		return dmarc.LookupWithOptions(org, opts)
+	}
+	return record, err
 }
 
 // domainAligns reports whether checkDomain passes DMARC alignment against
@@ -89,15 +114,16 @@ func VerifyAuth(ctx context.Context, cfg models.AuthConfig, remoteAddr net.Addr,
 	// envelopeFromDomain is from the SMTP MAIL FROM command, used for SPF
 	// and SPF-alignment in DMARC.
 	envelopeFromDomain := ""
-	if parts := strings.SplitN(from, "@", 2); len(parts) == 2 {
-		envelopeFromDomain = parts[1]
+	if i := strings.LastIndexByte(from, '@'); i >= 0 {
+		envelopeFromDomain = from[i+1:]
 	}
 
 	// hdrFromDomain is from the RFC5322 From: header, used for DMARC lookup
-	// and alignment (RFC 7489 §6.6.1). Fall back to envelope domain if the
-	// header is absent or unparseable.
-	hdrFromDomain := parseHeaderFromDomain(rawEmail)
-	if hdrFromDomain == "" {
+	// and alignment (RFC 7489 §6.6.1). Fall back to envelope domain only if the
+	// header is absent, so there is no other sender it could be confused with.
+	fromDomain, fromErr := headerFromDomain(rawEmail)
+	hdrFromDomain := fromDomain
+	if hdrFromDomain == "" && fromErr == nil {
 		hdrFromDomain = envelopeFromDomain
 	}
 
@@ -119,7 +145,7 @@ func VerifyAuth(ctx context.Context, cfg models.AuthConfig, remoteAddr net.Addr,
 			slog.Info("ARC chain is valid but not every sealer is trusted, ignoring its results", "from", from, "untrusted_sealers", untrusted)
 		} else {
 			preservedSPF = chain.spfResult(envelopeFromDomain)
-			preservedDMARC = chain.dmarcResult(parseHeaderFromDomain(rawEmail))
+			preservedDMARC = chain.dmarcResult(fromDomain)
 		}
 	}
 	metrics.AuthChecksTotal.WithLabelValues("arc", string(result.ARC)).Inc()
@@ -168,7 +194,7 @@ func VerifyAuth(ctx context.Context, cfg models.AuthConfig, remoteAddr net.Addr,
 	// domains of all passing signatures for DMARC alignment below.
 	var dkimPassDomains []string
 	if cfg.DKIM.Enabled() {
-		verifications, err := dkim.Verify(bytes.NewReader(rawEmail))
+		verifications, err := dkim.VerifyWithOptions(bytes.NewReader(rawEmail), &dkim.VerifyOptions{MaxVerifications: maxDKIMSignatures})
 		if err != nil {
 			slog.Warn("DKIM verification error", "error", err)
 		}
@@ -200,16 +226,19 @@ func VerifyAuth(ctx context.Context, cfg models.AuthConfig, remoteAddr net.Addr,
 	// from domain (RFC 7489 §6.6.1).
 	// A message passes DMARC if SPF or DKIM passes with proper identifier
 	// alignment to the header From domain (RFC 7489 §3.1).
-	if cfg.DMARC.Enabled() && hdrFromDomain != "" {
+	if cfg.DMARC.Enabled() && (hdrFromDomain != "" || fromErr != nil) {
 		// For forwarded emails with a trusted ARC chain, use the DMARC result
 		// preserved by the original receiving MTA if available. That server
 		// already performed the correct alignment check against the original
 		// message.
-		if preservedDMARC != models.AuthNone {
+		if fromErr != nil {
+			result.DMARC = models.AuthFail
+			slog.Warn("DMARC failed: the sender is ambiguous", "error", fromErr, "from", from)
+		} else if preservedDMARC != models.AuthNone {
 			result.DMARC = preservedDMARC
 			slog.Info("DMARC result (ARC-preserved)", "result", result.DMARC, "from", from)
 		} else {
-			record, err := dmarc.Lookup(hdrFromDomain)
+			record, err := lookupDMARC(hdrFromDomain)
 			if err != nil {
 				if dmarc.IsTempFail(err) {
 					slog.Warn("DMARC lookup temp failure", "domain", hdrFromDomain, "error", err)

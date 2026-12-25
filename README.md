@@ -233,6 +233,8 @@ auth:
 
 mailrelay verifies the signatures of every ARC chain, but uses its SPF and DMARC results only when every sealer in the chain is on this list. The list is empty by default, because anyone can sign an ARC chain with their own domain. With `enforce` on and no trusted sealers, some forwarded mail may be rejected.
 
+**Spoofed senders.** DMARC checks the address in the `From` header, the same one that rules and webhooks see. Subdomains without a DMARC record of their own use their parent domain's. A message counts as a DMARC failure if its `From` header is repeated, has no address, or has addresses at different domains, because no single sender can be checked.
+
 ## AI agents (MCP)
 
 mailrelay includes a [Model Context Protocol](https://modelcontextprotocol.io) server. Agents can search emails, find out why one wasn't delivered, test and edit rules, and replay emails. It's off by default, and access is by bearer token: a read token can only look, a write token can also change rules and replay.

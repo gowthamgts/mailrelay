@@ -1,6 +1,7 @@
 package smtp
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -316,5 +317,31 @@ func TestParseEmailEmptyEncodedWordFrom(t *testing.T) {
 	}
 	if !strings.Contains(email.TextBody, "IDFC FIRST BANK Credit Card") {
 		t.Errorf("TextBody = %q, want decoded quoted-printable", email.TextBody)
+	}
+}
+
+func TestParseEmailMultipartDepth(t *testing.T) {
+	nested := func(levels int) string {
+		var b strings.Builder
+		b.WriteString("From: a@example.com\r\nContent-Type: multipart/mixed; boundary=b1\r\n\r\n")
+		for i := 1; i < levels; i++ {
+			fmt.Fprintf(&b, "--b%d\r\nContent-Type: multipart/mixed; boundary=b%d\r\n\r\n", i, i+1)
+		}
+		fmt.Fprintf(&b, "--b%d\r\n\r\nhello\r\n", levels)
+		for i := levels; i >= 1; i-- {
+			fmt.Fprintf(&b, "--b%d--\r\n", i)
+		}
+		return b.String()
+	}
+
+	email, err := ParseEmail(strings.NewReader(nested(maxMultipartDepth)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if email.TextBody != "hello" {
+		t.Errorf("TextBody = %q", email.TextBody)
+	}
+	if _, err := ParseEmail(strings.NewReader(nested(maxMultipartDepth + 1))); err == nil {
+		t.Error("deeper nesting was accepted")
 	}
 }

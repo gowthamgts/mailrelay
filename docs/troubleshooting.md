@@ -85,6 +85,8 @@ The ARC result on an email means:
 
 A preserved SPF result is used only if the forwarder kept the original envelope sender, and a DMARC result only if it is for the domain in the From header.
 
+DMARC also fails when the From header is repeated, has no address, or has addresses at different domains. The log then says `the sender is ambiguous`.
+
 Before setting any check to `enforce`:
 
 1. Leave all three on `log` (the default) for a while.
