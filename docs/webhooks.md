@@ -140,7 +140,7 @@ function verify(secret, body, timestamp, signature) {
 
 ## Templates
 
-Template variables are already JSON-encoded, so put them in **without quotes**. Each variable is one JSON value, so you can't join two of them into one string; use a separate field for each.
+Template variables are already JSON-encoded, so put them in **without quotes**. Each variable is one JSON value, so you can't join two of them into one string; use a separate field for each. **Show preview** in the rule editor renders the template with a sample email.
 
 ### ntfy
 

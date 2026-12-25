@@ -28,6 +28,18 @@ func TestRenderPreview(t *testing.T) {
 	}
 }
 
+func TestSampleEmailFillsEveryVariable(t *testing.T) {
+	data, err := emailTemplateData(SampleEmail())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range data {
+		if s := value.String(); s == "null" || s == `""` || s == "[]" || s == "{}" {
+			t.Errorf("%s is empty", name)
+		}
+	}
+}
+
 func TestRenderPreviewRefusals(t *testing.T) {
 	email := &models.ParsedEmail{Subject: "Hi", To: strings.Split(strings.Repeat("a@example.com ", 100), " ")}
 	bomb := `{{define "t0"}}{{end}}`

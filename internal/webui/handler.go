@@ -437,6 +437,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rules/{id}/duplicate", h.handleRuleDuplicate)
 	mux.HandleFunc("POST /rules/{id}/approve", h.handleRuleApprove)
 	mux.HandleFunc("POST /rules/test-webhook", h.handleTestWebhook)
+	mux.HandleFunc("POST /rules/preview-payload", h.handlePreviewPayload)
 }
 
 func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
@@ -1350,6 +1351,36 @@ func (h *Handler) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 		"body":         res.Body,
 		"truncated":    res.Truncated,
 		"error":        "",
+	})
+}
+
+// maxPayloadPreview caps how much of a previewed payload is returned.
+const maxPayloadPreview = 64 << 10
+
+// handlePreviewPayload renders the template in the rule form with a sample
+// email. Nothing is sent to the webhook. The form may hold a template written by
+// an agent that nobody has approved yet, so it only gets the restricted renderer.
+func (h *Handler) handlePreviewPayload(w http.ResponseWriter, r *http.Request) {
+	var (
+		payload   []byte
+		truncated bool
+		err       error
+	)
+	// Only an empty template means the default payload, as in deliveries.
+	if text := r.FormValue("payload_template"); text == "" {
+		payload, err = webhook.RenderPayload(webhook.SampleEmail(), models.WebhookConfig{})
+	} else {
+		payload, truncated, err = webhook.RenderPreview(r.Context(), webhook.SampleEmail(), text, maxPayloadPreview)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "error": err.Error()})
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]any{
+		"success":   true,
+		"payload":   string(payload),
+		"truncated": truncated,
 	})
 }
 

@@ -313,12 +313,13 @@
                       placeholder="https://hooks.slack.com/services/..."
                       required
                       class="input-field h-10 w-full rounded-lg border border-border dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-sm font-mono dark:text-zinc-200 placeholder:text-muted-foreground dark:placeholder:text-zinc-500">
-                    <button type="button" id="test-webhook-btn" onclick="testWebhook()"
+                    <button type="button" id="test-webhook-btn" onclick="testWebhook()" aria-describedby="test-webhook-help"
                       class="shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-border dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3 h-10 text-xs font-medium text-muted-foreground dark:text-zinc-400 hover:text-foreground dark:hover:text-zinc-200 hover:bg-muted dark:hover:bg-zinc-700 shadow-sm transition-all btn-press">
                       {{icon "radio" "h-3.5 w-3.5"}}
                       Test
                     </button>
                   </div>
+                  <p id="test-webhook-help" class="mt-1.5 text-xs text-muted-foreground dark:text-zinc-400">Test only checks connectivity. It sends an empty <code class="font-mono bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">{}</code> body, without your payload or headers, so the endpoint may reject it.</p>
                   <div id="test-webhook-result" class="mt-1.5 text-xs hidden"></div>
                 </div>
               </div>
@@ -354,6 +355,8 @@
                       </div>
                     </div>
                   </div>
+                  <button type="button" id="payload-preview-btn" onclick="togglePayloadPreview()" aria-expanded="false" aria-controls="payload-preview"
+                    class="ml-auto shrink-0 text-xs font-medium text-muted-foreground dark:text-zinc-400 hover:text-foreground dark:hover:text-zinc-200 transition-colors">Show preview</button>
                 </div>
                 <div class="tmpl-editor relative rounded-lg border border-black/[0.08] dark:border-white/[0.07] bg-white dark:bg-white/[0.04] input-field">
                   <div id="payload_template_highlight" class="tmpl-layer tmpl-highlight absolute inset-0 overflow-hidden pointer-events-none text-foreground dark:text-zinc-200" aria-hidden="true"></div>
@@ -366,6 +369,13 @@
                 </div>
                 <div id="template-validation" class="mt-1.5 text-xs hidden"></div>
                 <p id="template-hint" class="mt-1.5 text-xs text-muted-foreground dark:text-zinc-500">Variables are pre-encoded as JSON — do not wrap them in quotes. e.g. <code class="font-mono bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">{{`{{.Subject}}`}}</code> not <code class="font-mono bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">"{{`{{.Subject}}`}}"</code></p>
+                <div id="payload-preview" class="mt-3 text-xs hidden">
+                  <div class="flex flex-wrap items-center justify-between gap-x-2 mb-1">
+                    <span class="font-medium text-muted-foreground dark:text-zinc-400">Payload preview</span>
+                    <span class="text-muted-foreground dark:text-zinc-500">Uses a sample email. Nothing is sent.</span>
+                  </div>
+                  <div id="payload-preview-content" aria-live="polite"></div>
+                </div>
               </div>
             </div>
           </div>
@@ -648,6 +658,7 @@
       document.getElementById('wh_max_wait').value = '';
       document.getElementById('wh_retry_on_timeout').value = '';
       document.getElementById('test-webhook-result').classList.add('hidden');
+      setPayloadPreview(false);
 
       if (editData) {
         title.textContent = 'Edit Rule';
@@ -947,12 +958,59 @@
 
     // Attach validator to textarea
     var debouncedValidate = debounce(function() {
+      refreshPayloadPreview();
       // Hold off while a suggestion is being picked: the expression at the caret
       // is unfinished. Validation re-runs when the list closes.
       if (tmplAc.open) { renderTemplateValidation({ errors: [], warnings: [] }); return; }
       var value = document.getElementById('payload_template').value;
       renderTemplateValidation(validatePayloadTemplate(value));
     }, 300);
+
+    // ===== Payload preview =====
+    // Rendered by the server with a sample email, and kept up to date while open.
+    var payloadPreviewSeq = 0;
+
+    function setPayloadPreview(open) {
+      var btn = document.getElementById('payload-preview-btn');
+      document.getElementById('payload-preview').classList.toggle('hidden', !open);
+      btn.textContent = open ? 'Hide preview' : 'Show preview';
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      payloadPreviewSeq++; // drop responses still on their way
+      document.getElementById('payload-preview-content').innerHTML = '';
+      if (open) refreshPayloadPreview();
+    }
+
+    function togglePayloadPreview() {
+      setPayloadPreview(document.getElementById('payload-preview').classList.contains('hidden'));
+    }
+
+    function refreshPayloadPreview() {
+      if (document.getElementById('payload-preview').classList.contains('hidden')) return;
+      var seq = ++payloadPreviewSeq;
+      var show = function(html) {
+        if (seq === payloadPreviewSeq) document.getElementById('payload-preview-content').innerHTML = html;
+      };
+      var fail = function(msg) {
+        show('<p class="text-red-600 dark:text-red-400 break-words">Can\'t show a preview: ' + escapeHtml(msg) + '</p>');
+      };
+      var formData = new FormData();
+      formData.append('payload_template', document.getElementById('payload_template').value);
+      formData.append('csrf_token', document.querySelector('input[name="csrf_token"]').value);
+      fetch('/rules/preview-payload', { method: 'POST', body: formData })
+        .then(function(resp) {
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          return resp.json();
+        })
+        .then(function(data) {
+          if (!data.success) { fail(data.error); return; }
+          var body = data.payload;
+          try { body = JSON.stringify(JSON.parse(body), null, 2); } catch (e) {}
+          show('<pre class="text-xs text-foreground dark:text-zinc-300 whitespace-pre-wrap break-all font-mono bg-muted/50 dark:bg-zinc-800/50 rounded-lg px-3 py-1.5 max-h-64 overflow-auto ring-1 ring-inset ring-border dark:ring-zinc-700">' +
+            (body.trim() ? escapeHtml(body) : '<span class="italic text-muted-foreground dark:text-zinc-500">Empty payload</span>') + '</pre>' +
+            (data.truncated ? '<p class="mt-1 text-muted-foreground dark:text-zinc-500">Only the start is shown.</p>' : ''));
+        })
+        .catch(function(err) { fail(err.message); });
+    }
 
     // ===== Payload template highlighting =====
     // Mirrors the textarea into a backdrop layer, wrapping each {{`{{ ... }}`}}

@@ -3,8 +3,10 @@ package webhook
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/mail"
 	"slices"
 	"text/template"
 	"text/template/parse"
@@ -18,6 +20,36 @@ const (
 	maxPreviewJoin     = 1 << 20
 	previewTimeout     = 2 * time.Second
 )
+
+// SampleEmail returns a made-up email with every field set, to preview payloads
+// with. Its bodies contain quotes and line breaks, which templates must escape.
+func SampleEmail() *models.ParsedEmail {
+	return &models.ParsedEmail{
+		From:     "sender@example.com",
+		To:       []string{"alerts@example.org", "team@example.org"},
+		CC:       []string{"cc@example.org"},
+		Subject:  "Sample email",
+		TextBody: "Hello,\n\nThis is a \"sample\" email from mailrelay.\n",
+		HTMLBody: "<p>Hello,</p>\n<p class=\"note\">This is a <b>sample</b> email from mailrelay.</p>\n",
+		Headers: mail.Header{
+			"From":       {"sender@example.com"},
+			"To":         {"alerts@example.org, team@example.org"},
+			"Cc":         {"cc@example.org"},
+			"Subject":    {"Sample email"},
+			"Message-Id": {"<sample@example.com>"},
+		},
+		Attachments: []models.Attachment{{
+			Filename:    "sample.txt",
+			ContentType: "text/plain",
+			Content:     base64.StdEncoding.EncodeToString([]byte("Sample attachment")),
+		}},
+		AuthResult: &models.AuthResult{
+			TLS: true, SPF: models.AuthPass, DKIM: models.AuthPass, DMARC: models.AuthPass, ARC: models.AuthNone,
+		},
+		EnvelopeFrom: "sender@example.com",
+		EnvelopeTo:   []string{"alerts@example.org"},
+	}
+}
 
 // previewFuncs are the functions a previewed template may call. Others, such as
 // printf, can build huge values in memory without writing any output.
