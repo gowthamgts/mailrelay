@@ -73,7 +73,7 @@ Edit the two files before starting:
 
 - `smtp.domain`: the server's mail hostname, such as `mx.example.com`. The compose file also sets `MAILRELAY_SMTP__DOMAIN`, and environment variables beat the config file, so change it there too or remove it.
 - `smtp.allowed_recipients`: only the addresses they want, such as `"*@alerts.example.com"`. If it's empty, mailrelay accepts mail for anyone.
-- `auth.spf`, `auth.dkim`, `auth.dmarc`: set all three to `log`. The example file has `enforce`, which refuses forwarded mail that fails SPF, and most hand-sent test emails, with a 550. Suggest `enforce` later, once real mail is seen passing; for forwarded mail, list the forwarder in `auth.arc_trusted_sealers` first.
+- `auth.spf`, `auth.dkim`, `auth.dmarc`: set all three to `log`. The example file has `enforce`, which refuses forwarded mail that fails both SPF and DMARC, and most hand-sent test emails, with a 550. Suggest `enforce` later, once real mail is seen passing.
 - `webhook.allow_private_networks`: `true` only if a webhook points at localhost, the LAN, Docker or Tailscale. While it's on, anyone who can edit rules can make requests inside the network.
 - In the compose file, uncomment the `./config.yaml:/data/config.yaml:ro` volume. Without it the whole config file is silently ignored. The container runs as a non-root user, so it must be able to read the file.
 - Remove the `/etc/timezone` mount if the host has no such file (macOS, Fedora and others).
@@ -134,7 +134,7 @@ rules:
       payload_template: '{"subject": {{ .Subject }}, "from": {{ .From }}}'
 ```
 
-**Fields:** `from`, `to`, `cc`, `subject`, `body`, `header` (also set `header: <name>`), `mail_from`, `rcpt_to`, and `from_domain`, `to_domain`, `mail_from_domain`, `rcpt_to_domain`. For forwarded mail, `from` and `to` hold the original addresses, while `mail_from` and `rcpt_to` hold the forwarding ones.
+**Fields:** `from`, `to`, `cc`, `subject`, `body`, `header` (also set `header: <name>`), `mail_from`, `rcpt_to`, and `from_domain`, `to_domain`, `mail_from_domain`, `rcpt_to_domain`. For forwarded mail, `from` and `to` hold the original addresses, while `mail_from` and `rcpt_to` hold the forwarding ones. `mail_from` can be forged even when DMARC passes, so match on `from` to identify a sender.
 
 **Operators:** `matches` (the default), `equals`, `contains`, `present`, and their opposites `not_matches`, `not_equals`, `not_contains`, `not_present`. `contains` and `equals` take literal text and ignore case, and `present` takes no pattern. Use `contains` for words in a subject or body. Releases before 1.3.0 reject files with `operator`; there, use a regex with `matches` instead.
 

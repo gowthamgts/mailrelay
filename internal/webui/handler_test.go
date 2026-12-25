@@ -1529,3 +1529,43 @@ func TestImportPreviewShowsPendingApproval(t *testing.T) {
 		t.Errorf("preview = %s", body)
 	}
 }
+
+func TestDetailExplainsRejection(t *testing.T) {
+	e := newTestEnv(t)
+	save := func(id, reason string, status models.EmailStatus, ar *models.AuthResult) {
+		if err := e.store.SaveEmail(context.Background(), &models.EmailRecord{ID: id, Status: status, RejectionReason: reason, AuthResult: ar, ParsedEmail: &models.ParsedEmail{}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed := models.AuthResult{SPF: models.AuthFail, DKIM: models.AuthNone, DMARC: models.AuthNone, ARC: models.AuthNone}
+	explained := failed
+	explained.Details = models.AuthDetails{SPF: "192.0.2.1 may not send for <example.com>.", ARC: "No forwarder signed this email."}
+	save("new", "SPF failed, and it's set to enforce.", models.EmailStatusRejected, &explained)
+	save("old", "SPF check failed for a@example.com", models.EmailStatusRejected, &failed)
+	save("bare", "", models.EmailStatusRejected, nil)
+	save("ok", "", models.EmailStatusDelivered, &explained)
+
+	const title = "Why this email was rejected"
+	for _, tt := range []struct {
+		id      string
+		want    []string
+		wantNot []string
+	}{
+		{"new", []string{title, "SPF failed, and it&#39;s set to enforce.", "192.0.2.1 may not send for &lt;example.com&gt;.", "No forwarder signed this email."}, nil},
+		{"old", []string{title, "SPF check failed for a@example.com", "DMARC"}, nil},
+		{"bare", []string{title, "No reason was recorded."}, []string{"Authentication"}},
+		{"ok", []string{"192.0.2.1 may not send"}, []string{title}},
+	} {
+		body := e.do(t, "GET", "/emails/"+tt.id, nil, true).Body.String()
+		for _, s := range tt.want {
+			if !strings.Contains(body, s) {
+				t.Errorf("%s: missing %q", tt.id, s)
+			}
+		}
+		for _, s := range tt.wantNot {
+			if strings.Contains(body, s) {
+				t.Errorf("%s: unexpected %q", tt.id, s)
+			}
+		}
+	}
+}

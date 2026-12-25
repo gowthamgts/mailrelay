@@ -336,6 +336,9 @@ func TestPreservedResults(t *testing.T) {
 		{"comments without spaces", "mx; spf=pass(ok)smtp.mailfrom=victim.invalid(x); dmarc(a)=(b)pass(c)header.from(d)=(e)victim.invalid", models.AuthPass, models.AuthPass},
 		{"method version", "mx 1; spf/1=pass smtp.mailfrom=victim.invalid; dmarc/2=pass header.from=victim.invalid", models.AuthPass, models.AuthNone},
 		{"quoted equals sign", `mx; spf=pass reason="a = b=" smtp.mailfrom=victim.invalid; dmarc=fail reason="=pass" header.from=victim.invalid`, models.AuthPass, models.AuthFail},
+		{"empty quoted value", `mx; spf=pass reason="" smtp.mailfrom=victim.invalid; dmarc=pass reason="" header.from=victim.invalid`, models.AuthPass, models.AuthPass},
+		{"empty quoted local part", `mx; spf=pass smtp.mailfrom= ""@victim.invalid`, models.AuthPass, models.AuthNone},
+		{"empty quoted sender", `mx; spf=pass smtp.mailfrom="" x=a@victim.invalid`, models.AuthNone, models.AuthNone},
 		{"missing value", "mx; spf= ; dmarc=pass header.from=", models.AuthNone, models.AuthNone},
 	}
 	for _, tt := range tests {
@@ -358,6 +361,14 @@ func TestPreservedResults(t *testing.T) {
 	if got := sub.dmarcResult("mail.victim.invalid"); got != models.AuthPass {
 		t.Errorf("subdomain of the policy domain: dmarc = %s", got)
 	}
+	suffix := &arcChain{results: []authMethodResult{{method: "dmarc", value: "pass", props: map[string]string{"header.from": "co.uk"}}}}
+	if got := suffix.dmarcResult("victim.co.uk"); got != models.AuthNone {
+		t.Errorf("public suffix as policy domain: dmarc = %s", got)
+	}
+	idn := &arcChain{results: []authMethodResult{{method: "dmarc", value: "pass", props: map[string]string{"header.from": "b\u00fccher.example"}}}}
+	if got := idn.dmarcResult("xn--bcher-kva.example"); got != models.AuthPass {
+		t.Errorf("internationalized domain: dmarc = %s", got)
+	}
 	for _, s := range []string{"i=1; mx; spf=pass (oops", `i=1; mx; spf=pass smtp.mailfrom="oops`} {
 		if _, err := parseAuthResults(s); err == nil {
 			t.Errorf("accepted %q", s)
@@ -370,9 +381,10 @@ func TestPreservedResults(t *testing.T) {
 // returns pass.
 func TestVerifyAuth_ARC(t *testing.T) {
 	tb := newARCTestbed(t, "one.example", "two.example", "attacker.example")
-	orig := arcLookupTXT
-	arcLookupTXT = tb.lookup
-	t.Cleanup(func() { arcLookupTXT = orig })
+	orig := lookupTXT
+	lookupTXT = tb.lookup
+	t.Cleanup(func() { lookupTXT = orig })
+	fakeDNS(t, nil) // for SPF
 
 	sealed := func(domains ...string) []byte {
 		m := newARCMsg()
@@ -390,6 +402,7 @@ func TestVerifyAuth_ARC(t *testing.T) {
 		return []byte("From: ceo@victim.invalid\r\nARC-Seal: i=1; cv=none\r\nARC-Authentication-Results: i=1; " + results + "\r\n\r\nbody\r\n")
 	}
 	trusted := []string{"one.example", "two.example"}
+	brokenDKIM := append([]byte("DKIM-Signature: v=1; a=rsa-sha256; d=victim.invalid; s=x; h=from; bh=AA==; b=AA==\r\n"), sealed("one.example")...)
 
 	tests := []struct {
 		name    string
@@ -416,28 +429,88 @@ func TestVerifyAuth_ARC(t *testing.T) {
 			models.AuthResult{SPF: "none", DKIM: "none", DMARC: "none", ARC: "fail"}, ""},
 		{"unsigned forged failure is not enforced", forged("spf=fail smtp.mailfrom=ceo@victim.invalid; dmarc=fail header.from=victim.invalid"), "ceo@victim.invalid", trusted, nil,
 			models.AuthResult{SPF: "none", DKIM: "none", DMARC: "none", ARC: "fail"}, ""},
+		{"modified by a trusted forwarder", brokenDKIM, "ceo@victim.invalid", trusted, nil,
+			models.AuthResult{SPF: "pass", DKIM: "fail", DMARC: "pass", ARC: "pass"}, ""},
 		{"trusted sealer reports SPF failure", sealedWith("spf=fail smtp.mailfrom=ceo@victim.invalid"), "ceo@victim.invalid", trusted, nil,
 			models.AuthResult{SPF: "fail", DKIM: "none", DMARC: "none", ARC: "pass"}, "SPF check failed"},
 		{"trusted sealer reports DMARC failure", sealedWith("spf=pass smtp.mailfrom=ceo@victim.invalid; dmarc=fail header.from=victim.invalid"), "ceo@victim.invalid", trusted, nil,
 			models.AuthResult{SPF: "pass", DKIM: "none", DMARC: "fail", ARC: "pass"}, "DMARC check failed"},
 		{"DNS outage", sealed("one.example"), "ceo@victim.invalid", trusted, &net.DNSError{Err: "timeout", IsTimeout: true},
-			models.AuthResult{SPF: "none", DKIM: "none", DMARC: "none", ARC: "none"}, ""},
+			models.AuthResult{SPF: "none", DKIM: "none", DMARC: "none", ARC: "none"}, "temporary DNS failure"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tb.err = tt.dnsErr
 			cfg := models.AuthConfig{SPF: models.AuthModeEnforce, DKIM: models.AuthModeEnforce, DMARC: models.AuthModeEnforce, ARCTrustedSealers: tt.trusted}
-			got, err := VerifyAuth(context.Background(), cfg, &net.TCPAddr{IP: net.IPv4(203, 0, 113, 10)}, tt.from, tt.raw)
+			got, err := VerifyAuth(context.Background(), cfg, &net.TCPAddr{IP: net.IPv4(203, 0, 113, 10)}, "", tt.from, tt.raw)
 			if tt.wantErr == "" && err != nil {
 				t.Fatal(err)
 			}
 			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
 				t.Errorf("err = %v, want %q", err, tt.wantErr)
 			}
+			got.Details = models.AuthDetails{}
 			if *got != tt.want {
 				t.Errorf("got %+v, want %+v", *got, tt.want)
 			}
 		})
+	}
+}
+
+// TestVerifyAuth_ARCUndecided checks that a trusted forwarder's key failing to
+// resolve defers an email only if its chain could have changed the outcome.
+func TestVerifyAuth_ARCUndecided(t *testing.T) {
+	tb := newARCTestbed(t, "one.example")
+	const domain = "sender.example"
+	fakeDNS(t, map[string]string{domain: "v=spf1 -all"})
+	orig := lookupTXT
+	t.Cleanup(func() { lookupTXT = orig })
+	lookupTXT = func(_ context.Context, name string) ([]string, error) {
+		switch name {
+		case "_dmarc." + domain:
+			return []string{"v=DMARC1; p=reject"}, nil
+		case "arc._domainkey.one.example":
+			return nil, &net.DNSError{Err: "timeout", IsTimeout: true}
+		}
+		return nil, &net.DNSError{Err: "no such host", IsNotFound: true}
+	}
+	const pass = "spf=pass smtp.mailfrom=a@sender.example; dmarc=pass header.from=sender.example"
+	for _, tt := range []struct {
+		name, results string
+		trusted       []string
+		undecided     bool
+	}{
+		{"would pass", pass, []string{"one.example"}, true},
+		{"would fail anyway", strings.ReplaceAll(pass, "=pass", "=fail"), []string{"one.example"}, false},
+		{"only SPF would pass", "spf=pass smtp.mailfrom=a@sender.example", []string{"one.example"}, true},
+		{"says nothing", "none", []string{"one.example"}, false},
+		{"not trusted", pass, nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &arcMsg{from: "a@" + domain, subject: "hello", body: "x\r\n"}
+			tb.seal(m, "one.example", tt.results, "")
+			cfg := models.AuthConfig{SPF: authEnforce, DKIM: authEnforce, DMARC: authEnforce, ARCTrustedSealers: tt.trusted}
+			_, err := VerifyAuth(context.Background(), cfg, &net.TCPAddr{IP: net.IPv4(203, 0, 113, 10)}, "", "a@"+domain, m.bytes())
+			if err == nil || errors.Is(err, errAuthUndecided) != tt.undecided {
+				t.Errorf("err = %v, want undecided = %v", err, tt.undecided)
+			}
+		})
+	}
+}
+
+// Crafted headers must not take time that grows with the square of their size.
+// These took minutes when they did.
+func TestLargeHeaders(t *testing.T) {
+	start := time.Now()
+	fields, _ := splitMessage([]byte("X-Pad: a\r\n" + strings.Repeat(" a\r\n", 1<<20) + "\r\nbody"))
+	if len(fields) != 1 || len(fields[0].raw) != 8+4<<20 {
+		t.Errorf("got %d fields", len(fields))
+	}
+	if _, err := parseAuthResults("i=1; a=" + strings.Repeat("a", 4<<20)); err != nil {
+		t.Error(err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %s", d)
 	}
 }
 

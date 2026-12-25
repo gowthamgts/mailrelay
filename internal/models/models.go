@@ -25,20 +25,22 @@ type ParsedEmail struct {
 
 // FromDomain extracts the domain part of the envelope From address.
 func (e *ParsedEmail) FromDomain() string {
-	parts := strings.SplitN(e.EnvelopeFrom, "@", 2)
-	if len(parts) == 2 {
-		return strings.ToLower(parts[1])
+	return addressDomain(e.EnvelopeFrom)
+}
+
+// addressDomain returns what follows the last "@", since a quoted local part
+// may contain one too. It returns "" if there is none.
+func addressDomain(addr string) string {
+	i := strings.LastIndexByte(addr, '@')
+	if i < 0 {
+		return ""
 	}
-	return ""
+	return strings.ToLower(strings.TrimSuffix(addr[i+1:], "."))
 }
 
 // HeaderFromDomain extracts the domain part of the header From address.
 func (e *ParsedEmail) HeaderFromDomain() string {
-	parts := strings.SplitN(e.From, "@", 2)
-	if len(parts) == 2 {
-		return strings.ToLower(parts[1])
-	}
-	return ""
+	return addressDomain(e.From)
 }
 
 // ToDomains returns deduplicated domains from the envelope To addresses.
@@ -46,9 +48,7 @@ func (e *ParsedEmail) ToDomains() []string {
 	seen := make(map[string]struct{})
 	var domains []string
 	for _, addr := range e.EnvelopeTo {
-		parts := strings.SplitN(addr, "@", 2)
-		if len(parts) == 2 {
-			d := strings.ToLower(parts[1])
+		if d := addressDomain(addr); d != "" {
 			if _, ok := seen[d]; !ok {
 				seen[d] = struct{}{}
 				domains = append(domains, d)
@@ -63,9 +63,7 @@ func (e *ParsedEmail) HeaderToDomains() []string {
 	seen := make(map[string]struct{})
 	var domains []string
 	for _, addr := range e.To {
-		parts := strings.SplitN(addr, "@", 2)
-		if len(parts) == 2 {
-			d := strings.ToLower(parts[1])
+		if d := addressDomain(addr); d != "" {
 			if _, ok := seen[d]; !ok {
 				seen[d] = struct{}{}
 				domains = append(domains, d)
@@ -98,6 +96,17 @@ type AuthResult struct {
 	DKIM  AuthCheckResult `json:"dkim"`
 	DMARC AuthCheckResult `json:"dmarc"`
 	ARC   AuthCheckResult `json:"arc"`
+	// Details explains each result in a sentence or two. Emails received by
+	// older versions have none.
+	Details AuthDetails `json:"details,omitzero"`
+}
+
+// AuthDetails holds a readable explanation of each auth result.
+type AuthDetails struct {
+	SPF   string `json:"spf,omitempty"`
+	DKIM  string `json:"dkim,omitempty"`
+	DMARC string `json:"dmarc,omitempty"`
+	ARC   string `json:"arc,omitempty"`
 }
 
 // EmailStatus represents the lifecycle state of a processed email.
@@ -365,7 +374,8 @@ type SMTPConfig struct {
 // AuthMode controls the behavior of a single auth check (SPF, DKIM, or DMARC).
 //   - "off"     — skip the check entirely
 //   - "log"     — run the check, log the result, but never reject
-//   - "enforce" — run the check and reject the email on failure (SMTP 550)
+//   - "enforce" — run the check and reject the email on failure (SMTP 550),
+//     except that SPF and DKIM failures are accepted when DMARC passes
 type AuthMode string
 
 const (

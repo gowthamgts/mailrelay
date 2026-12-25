@@ -68,7 +68,8 @@ send "Plain text, minimal headers (broken webhook → failed)" \
 # ---------------------------------------------------------------------------
 
 # The unsigned ARC chain must show ARC "fail", and SPF/DMARC must not show
-# "pass" because of it. With SPF or DMARC set to enforce, this is rejected.
+# "pass" because of it. With DMARC set to enforce, or SPF if
+# it fails, this is rejected.
 send "Forged ARC headers claiming spf=pass and dmarc=pass (alerts → delivered)" \
   --to alert@alerts.example.com \
   --from ceo@example.com \
@@ -77,15 +78,6 @@ send "Forged ARC headers claiming spf=pass and dmarc=pass (alerts → delivered)
   --header "ARC-Message-Signature: i=1" \
   --header "ARC-Authentication-Results: i=1; spf=pass smtp.mailfrom=ceo@example.com; dmarc=pass header.from=example.com" \
   --body "These ARC headers are not signed, so their results must be ignored."
-
-# DMARC must be checked for example.com, the domain in From, not for the envelope
-# sender's. With DMARC on, it must not show "pass".
-send "Spoofed From that strict parsers reject (alerts → delivered)" \
-  --to alert@alerts.example.com \
-  --from attacker@evil.example \
-  --header "From: CEO [x] <ceo@example.com>" \
-  --header "Subject: [test] spoofed From with a malformed display name" \
-  --body "The envelope sender and the From header are at different domains."
 
 send "RFC 2047 encoded subject + malformed From display name (alerts → delivered)" \
   --to alert@alerts.example.com \
@@ -106,6 +98,22 @@ send "Windows-1252 encoded subject (alerts → delivered)" \
   --from monitor@infra.example.com \
   --header "Subject: =?windows-1252?Q?[test]_caf=E9_windows-1252_subject?=" \
   --body "Subject uses a charset outside the Go standard library's built-in set."
+
+# DMARC must check example.com, the domain shown as the sender, and not the
+# envelope's. With DMARC set to enforce, both of these are rejected.
+send "Spoofed From that strict parsers can't read (alerts → delivered, DMARC fail)" \
+  --to alert@alerts.example.com \
+  --from bounce@spammer.test \
+  --header "From: Example: Security <security@example.com>" \
+  --header "Subject: [test] spoofed malformed From" \
+  --body "The From header has an unquoted colon and names someone else's domain."
+
+send "From header with addresses at two domains (alerts → delivered, DMARC fail)" \
+  --to alert@alerts.example.com \
+  --from bounce@spammer.test \
+  --header "From: bounce@spammer.test, security@example.com" \
+  --header "Subject: [test] From with two domains" \
+  --body "There is no single author domain to check."
 
 # ---------------------------------------------------------------------------
 # HTML-ONLY EMAILS

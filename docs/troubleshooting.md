@@ -9,7 +9,7 @@
 | **Dropped** | The email was accepted, but no rule matched it. Nothing was sent. |
 | **Partial failure** | Some matching webhooks succeeded and some didn't. |
 | **Failed** | Every matching webhook failed. Open the email to see each attempt's status code, error and response body. |
-| **Rejected** | mailrelay refused the email at the SMTP level because an auth check set to `enforce` failed. The sender got a 550 error. |
+| **Rejected** | mailrelay refused the email at the SMTP level because an auth check set to `enforce` failed. The sender got a 550 error. Click the email to see why, with an explanation of each check. |
 
 Mail to an address not in `smtp.allowed_recipients` is also refused, but it never shows up in the UI. Look for `rejected recipient` in the logs, or the `mailrelay_smtp_recipients_rejected_total` metric.
 
@@ -71,9 +71,19 @@ Retention skips emails and raw `.eml` files with unfinished deliveries, even bey
 
 ## Auth checks and forwarded mail
 
-When a provider forwards mail, the forwarding server isn't one the original sender's SPF lists, so SPF fails, and DMARC can fail with it. ARC lets a forwarder sign the results it saw, so mailrelay can use those instead of its own SPF and DMARC checks.
+When a provider forwards mail, the forwarding server isn't one the original sender's SPF lists, so SPF fails. The sender's DKIM signature usually survives, and DMARC passes if either SPF or DKIM passes for the domain in the From header.
 
-For that to happen, the chain's signatures must verify and every sealer must be listed in [`auth.arc_trusted_sealers`](../README.md#configuration). To find the domain to add, open the raw email and look for `d=` in the `ARC-Seal` headers. Gmail and Google Workspace use `google.com`. Add only forwarders you use and trust: a listed sealer can vouch for mail from any domain. Not every forwarder adds ARC.
+So with `enforce` on, mailrelay rejects an SPF or DKIM failure only if DMARC doesn't pass. If a forwarded email's sender has no DMARC record, or you turned the DKIM or DMARC check `off`, DMARC can't pass and the SPF failure rejects the email.
+
+mailrelay's DMARC check also fails, whatever policy the domain publishes, when an email has no From header, more than one, or one with addresses at different domains. With DMARC on `enforce`, failures are rejected even if the domain's policy is `p=none`. An SPF softfail (`~all`) counts as a failure too.
+
+If DNS fails while an enforced check still depends on it, mailrelay replies `451` and the sender tries again later. These emails aren't shown in the UI. They are counted in `mailrelay_smtp_email_errors_total{stage="auth_dns"}`.
+
+DMARC covers the From header, not the envelope sender (`MAIL FROM`). An email that passes DMARC but fails SPF can have a made-up envelope sender, so match rules on From rather than `MAIL FROM` when the sender matters.
+
+If the forwarder changes the message, for example by adding a footer, DKIM breaks and DMARC fails too. ARC helps here: it lets a forwarder sign the results it saw, so mailrelay can use those instead of its own SPF and DMARC checks.
+
+For that to happen, the chain's signatures must verify and every sealer must be listed in [`auth.arc_trusted_sealers`](../README.md#configuration). To find the domain to add, open the raw email and look for `d=` in the `ARC-Seal` headers. Gmail and Google Workspace use `google.com`, and Fastmail uses `messagingengine.com`. Add only forwarders you use and trust: a listed sealer can vouch for mail from any domain. Not every forwarder adds ARC.
 
 The ARC result on an email means:
 
@@ -83,9 +93,7 @@ The ARC result on an email means:
 | `fail` | The chain is forged, incomplete, or was changed after signing. It's ignored. |
 | `none` | There are no ARC headers, or the signing keys couldn't be looked up just now. |
 
-A preserved SPF result is used only if the forwarder kept the original envelope sender, and a DMARC result only if it is for the domain in the From header.
-
-DMARC also fails when the From header is repeated, has no address, or has addresses at different domains. The log then says `the sender is ambiguous`.
+A preserved SPF result is used only if the forwarder kept the domain of the original envelope sender, and a DMARC result only if it is for the domain in the From header.
 
 Before setting any check to `enforce`:
 
