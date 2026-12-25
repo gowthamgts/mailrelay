@@ -804,6 +804,48 @@ func TestTestWebhook(t *testing.T) {
 	}
 }
 
+func TestPreviewPayload(t *testing.T) {
+	e := newTestEnv(t)
+	preview := func(tmpl string) (out struct {
+		Success   bool   `json:"success"`
+		Payload   string `json:"payload"`
+		Truncated bool   `json:"truncated"`
+		Error     string `json:"error"`
+	}) {
+		t.Helper()
+		rec := e.do(t, "POST", "/rules/preview-payload", url.Values{"payload_template": {tmpl}}, true)
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("status %d: %v", rec.Code, err)
+		}
+		return out
+	}
+
+	got := preview(`{"via": "email", "to": {{ .To | first }}, "text": {{ .TextBody }}, "html": {{ .HTMLBody }}}`)
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(got.Payload), &payload); err != nil || !got.Success {
+		t.Fatalf("result = %+v, %v", got, err)
+	}
+	sample := webhook.SampleEmail()
+	if payload["via"] != "email" || payload["to"] != sample.To[0] || payload["text"] != sample.TextBody || payload["html"] != sample.HTMLBody {
+		t.Errorf("payload = %v", payload)
+	}
+
+	var email models.ParsedEmail
+	got = preview("")
+	if err := json.Unmarshal([]byte(got.Payload), &email); err != nil || email.Subject != sample.Subject {
+		t.Errorf("default payload = %+v, %v", got, err)
+	}
+
+	if got = preview(strings.Repeat("{{ .HTMLBody }}", 2000)); !got.Success || !got.Truncated || len(got.Payload) != maxPayloadPreview {
+		t.Errorf("long payload: success %v, truncated %v, %d bytes", got.Success, got.Truncated, len(got.Payload))
+	}
+	for _, tmpl := range []string{"{{ .Nope", `{{ printf "%999999999d" 1 }}`} {
+		if got = preview(tmpl); got.Success || got.Error == "" {
+			t.Errorf("%s: result = %+v", tmpl, got)
+		}
+	}
+}
+
 func TestStaticAssetsCached(t *testing.T) {
 	e := newTestEnv(t)
 	entries, err := staticFS.ReadDir("static")
