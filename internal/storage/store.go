@@ -41,6 +41,15 @@ type Stats struct {
 }
 
 func Open(dbPath string) (*Store, error) {
+	// SQLite would create the file readable by every local user, but it holds
+	// mail and webhook credentials. Its -wal and -shm files copy these
+	// permissions. Existing files keep theirs, and SQLite reports any error.
+	if dbPath != ":memory:" {
+		if f, err := os.OpenFile(dbPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600); err == nil {
+			f.Close()
+		}
+	}
+
 	db, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)

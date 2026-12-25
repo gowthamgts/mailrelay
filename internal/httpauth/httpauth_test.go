@@ -758,3 +758,29 @@ func TestGoogleDefaultIssuer(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestSessionTTLEnforcedByServer replays a session cookie after its TTL, as
+// someone who copied it could; only browsers honor the cookie's own expiry.
+func TestSessionTTLEnforcedByServer(t *testing.T) {
+	fp := newFakeProvider(t)
+	cfg := fp.authConfig()
+	cfg.SessionTTL = 2 * time.Second
+	m := newTestManager(t, cfg)
+	h := testApp(m)
+
+	ls := beginLogin(t, h, http.MethodGet, "/")
+	fp.setClaims(fp.defaultClaims(ls.nonce))
+	rec := callback(t, h, ls, ls.state, testCode)
+	session := findCookie(t, rec, m.sessionCookieName())
+	if session == nil {
+		t.Fatalf("no session cookie, status %d", rec.Code)
+	}
+
+	if rec := do(t, h, http.MethodGet, "/", []*http.Cookie{session}); rec.Code != http.StatusOK {
+		t.Fatalf("fresh session: status %d", rec.Code)
+	}
+	time.Sleep(3100 * time.Millisecond) // timestamps have a resolution of a second
+	if rec := do(t, h, http.MethodGet, "/", []*http.Cookie{session}); rec.Code != http.StatusFound {
+		t.Errorf("expired session: status %d, want a redirect to log in", rec.Code)
+	}
+}

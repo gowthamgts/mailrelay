@@ -27,7 +27,7 @@ smtp:
 auth: # each check can be "off", "log", or "enforce"
   spf: enforce # MAILRELAY_AUTH__SPF    (reject on fail. use "log" for testing.)
   dkim: enforce # MAILRELAY_AUTH__DKIM
-  dmarc: enforce # MAILRELAY_AUTH__DMARC
+  dmarc: enforce # MAILRELAY_AUTH__DMARC (also fails if the From header names no single domain)
   # Forwarders you trust to report the original SPF and DMARC results of mail
   # they forward, by the d= domain in their ARC-Seal header (exact match). Used
   # only if the ARC signatures verify and every sealer in the chain is listed.
@@ -44,7 +44,7 @@ http:
     cookie_samesite: "lax" # MAILRELAY_HTTP__AUTH__COOKIE_SAMESITE (lax, strict, none)
     # cookie_secure: true # MAILRELAY_HTTP__AUTH__COOKIE_SECURE (default: false on localhost, true otherwise)
     # cookie_domain: "" # MAILRELAY_HTTP__AUTH__COOKIE_DOMAIN (optional; default: the host the UI is served on)
-    session_ttl: 12h # MAILRELAY_HTTP__AUTH__SESSION_TTL
+    session_ttl: 12h # MAILRELAY_HTTP__AUTH__SESSION_TTL (also enforced by the server, so a copied cookie expires too)
     session_secret: "" # MAILRELAY_HTTP__AUTH__SESSION_SECRET (optional, stable secret so sessions survive restarts and work across instances)
     redirect_url: "" # MAILRELAY_HTTP__AUTH__REDIRECT_URL (optional, eg. https://mail.example.com/auth/callback; default: derived from the request host)
     allowed_email_domains: [] # empty = any account at the provider; when set, the email must also be verified

@@ -878,3 +878,21 @@ func TestSnapshot(t *testing.T) {
 		t.Errorf("snapshot emails = %v, %v", ids, err)
 	}
 }
+
+func TestOpenCreatesPrivateDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mail.db")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		info, err := os.Stat(path + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("%q has mode %o, want 600", filepath.Base(path+suffix), perm)
+		}
+	}
+}

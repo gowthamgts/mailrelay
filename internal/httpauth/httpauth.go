@@ -141,6 +141,11 @@ func NewManager(ctx context.Context, cfg models.HTTPAuthConfig, httpCfg models.H
 	if cfg.CookieDomain != "" {
 		store.Options.Domain = cfg.CookieDomain
 	}
+	// The browser's cookie expiry doesn't bind someone who copied the cookie, so
+	// the signed timestamp has to be checked against the session TTL as well.
+	if maxAge := store.Options.MaxAge; maxAge > 0 {
+		store.MaxAge(maxAge)
+	}
 
 	name := p.Name
 	if name == "" {

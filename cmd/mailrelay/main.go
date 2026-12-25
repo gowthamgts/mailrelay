@@ -332,6 +332,10 @@ func serve(ctx context.Context, configPath, execPath string, stdout io.Writer, t
 	httpSrv := &http.Server{
 		Addr:    cfg.HTTP.Addr,
 		Handler: rootHandler,
+		// Without these, idle or very slow clients could hold connections open
+		// forever. No WriteTimeout: it would cut off the /api/events stream.
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 	if events != nil {
 		httpSrv.RegisterOnShutdown(events.Close)
@@ -660,12 +664,18 @@ func routeMCP(mcp, next http.Handler) http.Handler {
 	})
 }
 
+// maxRequestBytes is more than any form or rules import needs.
+const maxRequestBytes = 10 << 20
+
 // csrfMiddleware enforces CSRF protection on unsafe HTTP methods for the web UI.
 func csrfMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		secure := httpcsrf.IsSecure(r)
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			// This runs before the login check, and reading the token from a form
+			// can spool the whole body to disk.
+			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 			// Exempt auth endpoints from CSRF checks; they already employ OAuth state.
 			if strings.HasPrefix(r.URL.Path, "/auth/") {
 				next.ServeHTTP(w, r)
