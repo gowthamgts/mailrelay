@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -275,6 +276,7 @@ func NewHandler(store *storage.Store, engine *rules.Engine, dispatcher *webhook.
 		"durationSeconds": func(d time.Duration) int {
 			return int(d.Seconds())
 		},
+		"icon":        icon,
 		"ruleVersion": ruleVersion,
 		"urlHost":     urlHost,
 		"derefBool": func(b *bool) bool {
@@ -432,6 +434,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rules/{id}", h.handleRuleUpdate)
 	mux.HandleFunc("DELETE /rules/{id}", h.handleRuleDelete)
 	mux.HandleFunc("POST /rules/{id}/toggle", h.handleRuleToggle)
+	mux.HandleFunc("POST /rules/{id}/duplicate", h.handleRuleDuplicate)
 	mux.HandleFunc("POST /rules/{id}/approve", h.handleRuleApprove)
 	mux.HandleFunc("POST /rules/test-webhook", h.handleTestWebhook)
 	mux.HandleFunc("POST /rules/preview-payload", h.handlePreviewPayload)
@@ -1177,6 +1180,54 @@ func (h *Handler) handleRuleToggle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Redirect(w, r, "/rules", http.StatusSeeOther)
+}
+
+// handleRuleDuplicate saves a copy of a rule under a new name. The copy is paused,
+// so that emails aren't sent twice before it's edited, and one of a rule waiting
+// for approval waits too.
+func (h *Handler) handleRuleDuplicate(w http.ResponseWriter, r *http.Request) {
+	unlock := h.lockRules()
+	defer unlock()
+	records, err := h.store.ListRules(r.Context())
+	if err != nil {
+		slog.Error("failed to list rules", "error", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	i := slices.IndexFunc(records, func(rule models.RuleRecord) bool { return rule.ID == r.PathValue("id") })
+	if i < 0 {
+		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	}
+	rule := records[i]
+
+	// The engine only holds enabled rules, so it doesn't need reloading.
+	if err := h.store.SaveRule(r.Context(), &models.RuleRecord{
+		Name:            copyName(rule.Name, records),
+		Match:           rule.Match,
+		Webhook:         rule.Webhook,
+		Position:        records[0].Position + 1, // the highest is listed first
+		PendingApproval: rule.PendingApproval,
+	}); err != nil {
+		slog.Error("failed to duplicate rule", "error", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+
+	http.Redirect(w, r, "/rules", http.StatusSeeOther)
+}
+
+var copySuffix = regexp.MustCompile(` \(copy(?: \d+)?\)$`)
+
+// copyName returns the first of "name (copy)", "name (copy 2)" and so on that no
+// rule has. Copies of a copy continue its numbering.
+func copyName(name string, existing []models.RuleRecord) string {
+	base := copySuffix.ReplaceAllString(name, "")
+	candidate := base + " (copy)"
+	for n := 2; slices.ContainsFunc(existing, func(r models.RuleRecord) bool { return r.Name == candidate }); n++ {
+		candidate = fmt.Sprintf("%s (copy %d)", base, n)
+	}
+	return candidate
 }
 
 // handleRuleApprove accepts the webhook an agent gave a rule and turns the rule
