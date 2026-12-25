@@ -118,6 +118,7 @@ Rules can be edited or imported in the web UI and take effect immediately. Each 
 - An empty From, Subject, Body, `MAIL FROM` or domain counts as empty text, so a pattern that matches empty text, like `*`, still passes. When there are no To, CC or `RCPT TO` addresses, or the header is missing, there's nothing to compare: positive operators fail and negated ones pass. To check whether a field has a value at all, use `is present`.
 - **Match all or any** of the conditions. A rule with no conditions matches every email.
 - Every matching rule fires, not just the first one.
+- **Duplicate** a rule to start a similar one. The copy keeps every setting, including the signing secret, and starts paused so you can edit it before it sends anything. A copy of a rule [waiting for approval](docs/mcp.md#prompt-injection) needs approval too.
 - Optionally set a **Signing secret** per rule (or click **Generate**) to authenticate requests with HMAC-SHA256. Saved secrets are masked; blank edits keep them, and **Clear saved secret** disables signing.
 - Each webhook can override the timeout and retry settings, and the **Test** button checks that the URL is reachable.
 - Webhooks can't reach private or internal addresses (localhost, your LAN, Docker networks, Tailscale, cloud metadata) unless you set `webhook.allow_private_networks: true`. Turn it on if your webhooks point at self-hosted services.

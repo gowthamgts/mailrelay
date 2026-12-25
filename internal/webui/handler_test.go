@@ -649,6 +649,62 @@ func TestRulesCRUD(t *testing.T) {
 	}
 }
 
+func TestRuleDuplicate(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	form := validRuleForm("alerts")
+	form.Set("signing_secret", "private-secret")
+	e.do(t, "POST", "/rules", form, false)
+	list, err := e.store.ListRules(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("rules = %d, err %v", len(list), err)
+	}
+	original := list[0]
+
+	// duplicate copies a rule and returns the copy, which is listed first.
+	duplicate := func(id string) models.RuleRecord {
+		t.Helper()
+		if rec := e.do(t, "POST", "/rules/"+id+"/duplicate", nil, false); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/rules" {
+			t.Fatalf("duplicate = %d to %q", rec.Code, rec.Header().Get("Location"))
+		}
+		list, err := e.store.ListRules(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list[0]
+	}
+
+	first := duplicate(original.ID)
+	if first.Name != "alerts (copy)" || first.ID == original.ID || first.Enabled || first.PendingApproval || first.Position <= original.Position {
+		t.Errorf("copy = %+v", first)
+	}
+	if !reflect.DeepEqual(first.Match, original.Match) || !reflect.DeepEqual(first.Webhook, original.Webhook) || first.Webhook.SigningSecret != "private-secret" {
+		t.Errorf("copy has other settings: %+v, want %+v", first, original)
+	}
+	if got := duplicate(original.ID); got.Name != "alerts (copy 2)" {
+		t.Errorf("second copy = %q", got.Name)
+	}
+	if got := duplicate(first.ID); got.Name != "alerts (copy 3)" {
+		t.Errorf("copy of a copy = %q", got.Name)
+	}
+	if got, err := e.store.GetRule(ctx, original.ID); err != nil || !reflect.DeepEqual(*got, original) {
+		t.Errorf("original changed: %+v, err %v", got, err)
+	}
+
+	// Duplicating can't be a way around the approval.
+	pending := &models.RuleRecord{Name: "from agent", PendingApproval: true, Position: 10, Webhook: models.WebhookConfig{URL: "https://hooks.example.com/", Method: "POST"}}
+	if err := e.store.SaveRule(ctx, pending); err != nil {
+		t.Fatal(err)
+	}
+	if got := duplicate(pending.ID); got.Name != "from agent (copy)" || !got.PendingApproval || got.Enabled {
+		t.Errorf("copy of a pending rule = %+v", got)
+	}
+
+	if rec := e.do(t, "POST", "/rules/missing/duplicate", nil, false); rec.Code != http.StatusNotFound {
+		t.Errorf("missing = %d", rec.Code)
+	}
+}
+
 func TestParseRuleFormErrors(t *testing.T) {
 	cases := map[string][2]string{
 		"missing name":       {"name", ""},
@@ -1310,6 +1366,7 @@ func TestRuleChangesTakeTheLock(t *testing.T) {
 		{"POST", "/rules", "name=b&webhook_url=https://example.com/"},
 		{"POST", "/rules/" + rule.ID, "name=c&webhook_url=https://example.com/&updated_at=" + url.QueryEscape(version)},
 		{"POST", "/rules/" + rule.ID + "/toggle", ""},
+		{"POST", "/rules/" + rule.ID + "/duplicate", ""},
 		{"POST", "/rules/" + rule.ID + "/approve", ""},
 		{"POST", "/rules/import?mode=merge&apply=true", `{"version": 1, "rules": []}`},
 		{"DELETE", "/rules/" + rule.ID, ""},
